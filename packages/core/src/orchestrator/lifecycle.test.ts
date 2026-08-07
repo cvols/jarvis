@@ -1,7 +1,8 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import {
   ConflictError,
   StaleSpecError,
+  ValidationError,
 } from "../errors.js";
 import type {
   ClockPort,
@@ -29,7 +30,7 @@ import { createFakeGitHubPort } from "../testing/fake-github.js";
 
 function createMemoryPersistence(seed: {
   project: ProjectRecord;
-  feature: FeatureRecord;
+  feature?: FeatureRecord;
   executions?: ExecutionRecord[];
   decisions?: DecisionRecord[];
 }): PersistencePort & {
@@ -39,9 +40,11 @@ function createMemoryPersistence(seed: {
   _events: EventRecord[];
 } {
   const projects = new Map([[seed.project.id, { ...seed.project }]]);
-  const features = new Map([
-    [`${seed.feature.projectId}/${seed.feature.id}`, { ...seed.feature }],
-  ]);
+  const features = new Map<string, FeatureRecord>(
+    seed.feature
+      ? [[`${seed.feature.projectId}/${seed.feature.id}`, { ...seed.feature }]]
+      : [],
+  );
   const executions = new Map<string, ExecutionRecord>(
     (seed.executions ?? []).map((e) => [e.id, { ...e }]),
   );
@@ -314,7 +317,7 @@ function createWorkspace(specVersion = 1): ProjectWorkspacePort & {
   return port;
 }
 
-function seedReadyWorld(opts?: { specVersion?: number }) {
+function seedProject(opts?: { specVersion?: number }) {
   const specVersion = opts?.specVersion ?? 1;
   const project: ProjectRecord = {
     id: "reliq",
@@ -326,19 +329,7 @@ function seedReadyWorld(opts?: { specVersion?: number }) {
     createdAtMs: 1,
     updatedAtMs: 1,
   };
-  const feature: FeatureRecord = {
-    id: "TCG-200",
-    projectId: "reliq",
-    status: "ready",
-    observedSpecVersion: null,
-    branchName: null,
-    worktreePath: null,
-    githubPrNumber: null,
-    githubPrUrl: null,
-    createdAtMs: 1,
-    updatedAtMs: 1,
-  };
-  const persistence = createMemoryPersistence({ project, feature });
+  const persistence = createMemoryPersistence({ project });
   const workspace = createWorkspace(specVersion);
   const clock: ClockPort = { nowMs: () => 1_700_000_100_000 };
   let idSeq = 0;
@@ -357,6 +348,28 @@ function seedReadyWorld(opts?: { specVersion?: number }) {
   return { persistence, workspace, clock, ids, git, github, liveness, project };
 }
 
+function seedReadyWorld(opts?: { specVersion?: number }) {
+  const world = seedProject(opts);
+  const feature: FeatureRecord = {
+    id: "TCG-200",
+    projectId: "reliq",
+    status: "ready",
+    observedSpecVersion: null,
+    branchName: null,
+    worktreePath: null,
+    githubPrNumber: null,
+    githubPrUrl: null,
+    createdAtMs: 1,
+    updatedAtMs: 1,
+  };
+  void world.persistence.features.upsert({
+    id: feature.id,
+    projectId: feature.projectId,
+    status: feature.status,
+  });
+  return world;
+}
+
 async function waitUntil(
   predicate: () => boolean | Promise<boolean>,
   timeoutMs = 1000,
@@ -370,6 +383,118 @@ async function waitUntil(
 }
 
 describe("startFeatureExecution", () => {
+  it("upserts operational feature from approved workspace when SQLite row is missing", async () => {
+    const world = seedProject();
+    world.workspace.loadApprovedSpecification = async () => ({
+      featureId: "TCG-200",
+      title: "Bootstrap",
+      specVersion: 3,
+      body: "# ok",
+      productStatus: "approved",
+    });
+
+    const result = await startFeatureExecution(
+      {
+        ...world,
+        agent: createFakeAgentAdapter(),
+        worktreeRoot: "/wt",
+        baseBranch: "main",
+        getPid: () => 1,
+      },
+      { projectId: "reliq", featureId: "TCG-200" },
+    );
+
+    const row = await world.persistence.features.getById("reliq", "TCG-200");
+    expect(row).not.toBeNull();
+    expect(row?.status).toBe("awaiting_human_review");
+    expect(result.execution.specVersion).toBe(3);
+    expect(result.feature.status).toBe("awaiting_human_review");
+  });
+
+  it("rejects missing feature when workspace spec is not approved", async () => {
+    const world = seedProject();
+    const upsertSpy = vi.spyOn(world.persistence.features, "upsert");
+    world.workspace.loadApprovedSpecification = async () => ({
+      featureId: "TCG-200",
+      title: "Draft",
+      specVersion: 1,
+      body: "# draft",
+      productStatus: "draft",
+    });
+
+    await expect(
+      startFeatureExecution(
+        {
+          ...world,
+          agent: createFakeAgentAdapter(),
+          worktreeRoot: "/wt",
+          baseBranch: "main",
+          getPid: () => 1,
+        },
+        { projectId: "reliq", featureId: "TCG-200" },
+      ),
+    ).rejects.toThrow(ValidationError);
+
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(
+      await world.persistence.features.getById("reliq", "TCG-200"),
+    ).toBeNull();
+  });
+
+  it("does not upsert when loadApprovedSpecification rejects draft", async () => {
+    const world = seedProject();
+    const upsertSpy = vi.spyOn(world.persistence.features, "upsert");
+    world.workspace.loadApprovedSpecification = async () => {
+      throw new ValidationError(
+        "Feature TCG-200 is draft; only approved specifications can be loaded for execution",
+      );
+    };
+
+    await expect(
+      startFeatureExecution(
+        {
+          ...world,
+          agent: createFakeAgentAdapter(),
+          worktreeRoot: "/wt",
+          baseBranch: "main",
+          getPid: () => 1,
+        },
+        { projectId: "reliq", featureId: "TCG-200" },
+      ),
+    ).rejects.toThrow(/draft/i);
+
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(
+      await world.persistence.features.getById("reliq", "TCG-200"),
+    ).toBeNull();
+  });
+
+  it("does not upsert-clobber an existing non-ready feature", async () => {
+    const world = seedReadyWorld();
+    await world.persistence.features.update("reliq", "TCG-200", {
+      status: "awaiting_human_review",
+      observedSpecVersion: 1,
+      branchName: "feature/TCG-200-inventory",
+      worktreePath: "/wt/reliq/TCG-200",
+    });
+    const upsertSpy = vi.spyOn(world.persistence.features, "upsert");
+
+    const result = await startFeatureExecution(
+      {
+        ...world,
+        agent: createFakeAgentAdapter(),
+        worktreeRoot: "/wt",
+        baseBranch: "main",
+        getPid: () => 1,
+      },
+      { projectId: "reliq", featureId: "TCG-200" },
+    );
+
+    expect(upsertSpy).not.toHaveBeenCalled();
+    expect(result.feature.status).toBe("awaiting_human_review");
+    expect(result.execution.status).toBe("completed");
+  });
+
   it("moves feature/execution to running while agent is in flight", async () => {
     const world = seedReadyWorld();
     let release!: () => void;

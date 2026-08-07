@@ -317,14 +317,29 @@ export async function startFeatureExecution(
     throw new NotFoundError(`Project not found: ${input.projectId}`);
   }
 
-  const feature = await persistence.features.getById(
+  let feature = await persistence.features.getById(
     input.projectId,
     input.featureId,
   );
+
+  // Bootstrap operational row from approved workspace when SQLite is empty.
+  // Upsert only on miss - never clobber an existing feature status.
   if (!feature) {
-    throw new NotFoundError(
-      `Feature not found: ${input.projectId}/${input.featureId}`,
-    );
+    const approved = await workspace.loadApprovedSpecification({
+      workspacePath: project.workspacePath,
+      featureId: input.featureId,
+    });
+    if (approved.productStatus !== "approved") {
+      throw new ValidationError(
+        `Feature ${input.featureId} specification is not approved`,
+      );
+    }
+    feature = await persistence.features.upsert({
+      id: input.featureId,
+      projectId: input.projectId,
+      status: "ready",
+      observedSpecVersion: approved.specVersion,
+    });
   }
 
   const existing = await persistence.executions.getNonTerminalByFeature(

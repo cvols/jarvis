@@ -67,3 +67,4 @@ Pass `--project <id>` when not using `default_project`.
 
 - **Human-only merge.** Jarvis never merges a feature branch to the base branch. You merge after review.
 - **`gh auth` soft-fail.** Draft PR creation uses the GitHub CLI. If `gh` is missing or unauthenticated, GitHub steps skip with a clear reason; local orchestration continues.
+- **`requestDecision` writes** are not one SQLite transaction; a mid-flight crash can leave partial decision state (see design Known limitations).

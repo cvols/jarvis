@@ -129,6 +129,8 @@ export async function requestDecision(
     type: "DECISION_REQUESTED",
   });
 
+  // V0: multi-step writes are not one SQLite transaction (async PersistencePort).
+  // Crash mid-flight can leave partial decision state; see design Known limitations.
   const decision = await persistence.decisions.create({
     id: ids.createId(),
     projectId: input.projectId,

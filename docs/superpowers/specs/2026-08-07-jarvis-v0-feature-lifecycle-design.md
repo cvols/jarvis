@@ -555,6 +555,16 @@ Real Cursor smoke test: optional/manual only. CI must not depend on provider aut
 
 GitHub soft-fail path should also be covered (skipped PR when unauthenticated).
 
+## Known limitations (V0)
+
+### requestDecision multi-step writes
+
+`requestDecision` performs multiple SQLite writes (decision create → feature status → execution status → event append) without a single transactional boundary.
+
+**Failure window:** a crash mid-sequence can leave a pending decision while feature/execution statuses lag, or statuses updated without an event row.
+
+**V0 mitigation:** Jarvis runs as a foreground single-command CLI (low concurrency). Reconcile/status/show remain the recovery surfaces. A later persistence transaction helper may close this window without changing the decision API.
+
 ## 14. Explicitly deferred
 
 - Product Brain / interactive feature authoring  

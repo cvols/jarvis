@@ -19,3 +19,4 @@ export function createSqlitePersistence(dbPath: string): PersistencePort {
 
 export { openDatabase } from "./db.js";
 export { runMigrations } from "./migrations.js";
+export { createFsProjectWorkspace } from "./workspace-fs.js";

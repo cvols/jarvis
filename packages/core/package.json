@@ -6,7 +6,9 @@
   "main": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./testing/fake-git": "./src/testing/fake-git.ts"
+    "./testing/fake-git": "./src/testing/fake-git.ts",
+    "./testing/fake-agent": "./src/testing/fake-agent.ts",
+    "./testing/fake-github": "./src/testing/fake-github.ts"
   },
   "scripts": {
     "build": "tsc -b",

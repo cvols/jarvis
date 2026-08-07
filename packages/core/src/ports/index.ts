@@ -42,3 +42,7 @@ export type {
   WriteFeatureDecisionInput,
   WriteFeatureDecisionResult,
 } from "./workspace.js";
+export type {
+  LivenessStatus,
+  ProcessLivenessPort,
+} from "./process-liveness.js";

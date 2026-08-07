@@ -36,16 +36,43 @@ export type { ExecutionEvent } from "./state/execution-machine.js";
 
 export {
   answerDecision,
+  completeFeature,
+  deriveFeatureBranchName,
+  deriveWorktreePath,
   hashCallbackToken,
   requestDecision,
+  resumeFeatureExecution,
+  startFeatureExecution,
 } from "./orchestrator.js";
 export type {
   AnswerDecisionInput,
   AnswerDecisionResult,
+  CompleteFeatureInput,
   DecisionDeps,
+  LifecycleResult,
+  OrchestratorDeps,
   RequestDecisionInput,
   RequestDecisionResult,
+  ResumeFeatureExecutionInput,
+  StartFeatureExecutionInput,
 } from "./orchestrator.js";
+
+export {
+  createForegroundRunner,
+  fingerprintRunnerIdentity,
+} from "./runner.js";
+export type {
+  ForegroundRunner,
+  ForegroundRunnerDeps,
+  RunnerOutcome,
+} from "./runner.js";
+
+export { reconcileAll, reconcileProject } from "./reconcile.js";
+export type {
+  ReconcileAllResult,
+  ReconcileDeps,
+  ReconcileProjectResult,
+} from "./reconcile.js";
 
 export type {
   AgentAdapter,
@@ -73,8 +100,10 @@ export type {
   GitPort,
   IdPort,
   LinearPort,
+  LivenessStatus,
   LoadApprovedSpecificationInput,
   PersistencePort,
+  ProcessLivenessPort,
   ProjectRepo,
   ProjectUpsertInput,
   ProjectWorkspacePort,
@@ -84,11 +113,24 @@ export type {
   WriteFeatureDecisionResult,
 } from "./ports/index.js";
 
-export {
-  createFakeGitPort,
-} from "./testing/fake-git.js";
+export { createFakeGitPort } from "./testing/fake-git.js";
 export type {
   FakeGitCall,
   FakeGitPort,
   FakeGitPortOptions,
 } from "./testing/fake-git.js";
+
+export { createFakeAgentAdapter } from "./testing/fake-agent.js";
+export type {
+  FakeAgentAdapter,
+  FakeAgentAdapterOptions,
+  FakeAgentEventSource,
+  FakeAgentResumeEventSource,
+} from "./testing/fake-agent.js";
+
+export { createFakeGitHubPort } from "./testing/fake-github.js";
+export type {
+  FakeGitHubCall,
+  FakeGitHubPort,
+  FakeGitHubPortOptions,
+} from "./testing/fake-github.js";

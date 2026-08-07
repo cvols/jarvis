@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./infra/git-port": "./src/infra/git-port.ts",
-    "./infra/github-port": "./src/infra/github-port.ts"
+    "./infra/github-port": "./src/infra/github-port.ts",
+    "./infra/process-liveness": "./src/infra/process-liveness.ts"
   },
   "scripts": {
     "build": "tsc -b",

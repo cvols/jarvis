@@ -8,6 +8,7 @@ import {
   runAsk,
   runComplete,
   runHistory,
+  runProjectRegister,
   runResume,
   runShow,
   runStart,
@@ -43,6 +44,39 @@ export function createProgram(options?: {
     .name("jarvis")
     .description("Jarvis V0 feature orchestration CLI")
     .version("0.0.0");
+
+  const project = program
+    .command("project")
+    .description("Project registration");
+  project
+    .command("register")
+    .description("Register a project from its Project Workspace")
+    .argument("<projectId>", "project id")
+    .option(
+      "--workspace <path>",
+      "workspace path (default: projects_root/<id>)",
+    )
+    .option(
+      "--set-default",
+      "set default_project in ~/.jarvis/config.toml",
+    )
+    .action(
+      async (
+        projectId: string,
+        opts: { workspace?: string; setDefault?: boolean },
+      ) => {
+        const { api } = composeFn({ env, jarvisBin: defaultJarvisBin() });
+        await runProjectRegister(
+          api,
+          {
+            projectId,
+            workspace: opts.workspace,
+            setDefault: opts.setDefault,
+          },
+          writer,
+        );
+      },
+    );
 
   program
     .command("start")

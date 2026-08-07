@@ -6,3 +6,4 @@ export { runResume } from "./resume.js";
 export { runComplete } from "./complete.js";
 export { runHistory } from "./history.js";
 export { runAsk } from "./ask.js";
+export { runProjectRegister } from "./project-register.js";

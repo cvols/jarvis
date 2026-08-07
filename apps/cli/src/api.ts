@@ -18,6 +18,7 @@ import {
   type LifecycleResult,
   type PersistencePort,
   type ProcessLivenessPort,
+  type ProjectRecord,
   type ProjectWorkspacePort,
   type RequestDecisionResult,
   NotFoundError,
@@ -27,9 +28,15 @@ import path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import type { FeatureDetailView, FeatureStatusRow, ProjectStatusView } from "./render.js";
 import { renderAgentEvent, type RenderWriter } from "./render.js";
+import {
+  missingProjectMessage,
+  registerProject,
+  type RegisterProjectInput,
+} from "./project-register.js";
 
 export type JarvisApi = {
   resolveProject: (flag?: string) => string;
+  registerProject: (input: RegisterProjectInput) => Promise<ProjectRecord>;
   start: (projectId: string, featureId: string) => Promise<LifecycleResult>;
   resume: (projectId: string, featureId: string) => Promise<LifecycleResult>;
   complete: (
@@ -69,6 +76,8 @@ export type CreateJarvisApiDeps = {
   ids: IdPort;
   liveness: ProcessLivenessPort;
   worktreeRoot: string;
+  projectsRoot: string;
+  home: string;
   baseBranch?: string;
   defaultProject?: string;
   writer: RenderWriter;
@@ -173,6 +182,8 @@ export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
     ids,
     liveness,
     worktreeRoot,
+    projectsRoot,
+    home,
     baseBranch,
     defaultProject,
     writer,
@@ -206,7 +217,7 @@ export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
   async function resolveBaseBranchForProject(projectId: string): Promise<string> {
     const project = await persistence.projects.getById(projectId);
     if (!project) {
-      throw new NotFoundError(`Project not found: ${projectId}`);
+      throw new NotFoundError(missingProjectMessage(projectId));
     }
     return resolveProjectBaseBranch(project.workspacePath, baseBranch);
   }
@@ -214,6 +225,13 @@ export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
   return {
     resolveProject(flag?: string) {
       return resolveProjectId({ flag, defaultProject });
+    },
+
+    registerProject(input) {
+      return registerProject(
+        { persistence, projectsRoot, home },
+        input,
+      );
     },
 
     async start(projectId, featureId) {
@@ -257,7 +275,7 @@ export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
       await ensureReconciled();
       const project = await persistence.projects.getById(projectId);
       if (!project) {
-        throw new NotFoundError(`Project not found: ${projectId}`);
+        throw new NotFoundError(missingProjectMessage(projectId));
       }
       const features = await persistence.features.listByProject(projectId);
       const rows = await Promise.all(
@@ -270,7 +288,7 @@ export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
       await ensureReconciled();
       const project = await persistence.projects.getById(projectId);
       if (!project) {
-        throw new NotFoundError(`Project not found: ${projectId}`);
+        throw new NotFoundError(missingProjectMessage(projectId));
       }
       const feature = await persistence.features.getById(projectId, featureId);
       if (!feature) {

@@ -29,6 +29,18 @@ default_project = "reliq"
 
 Each project workspace under `projects_root/<id>/` needs `config.toml` (repo path, default branch/agent/model) plus `features/<id>/metadata.toml` and `spec.md`. See `fixtures/project-workspace/reliq/` for a sample.
 
+Register the project once before starting features:
+
+```bash
+# 1. Put Project Workspace at projects_root/<id>/ (or pass --workspace)
+# 2. Register once
+jarvis project register reliq
+# optional: jarvis project register reliq --set-default
+
+# 3. Start an approved feature (no manual SQLite seeding)
+jarvis start TCG-200
+```
+
 Runtime state is disposable SQLite at `~/.jarvis/state.sqlite`. Project Workspace holds durable product authority.
 
 ## Commands + REPL
@@ -39,6 +51,7 @@ CLI subcommands:
 
 | Command | Purpose |
 |---------|---------|
+| `jarvis project register <id>` | Register project from `projects_root/<id>` (or `--workspace`) |
 | `jarvis start <featureId>` | Start execution |
 | `jarvis status` | Project status |
 | `jarvis show <featureId>` | Feature detail |

@@ -163,6 +163,7 @@ export function formatReplHelp(): string[] {
     "  exit",
     "",
     "Note: answer records a decision only - call resume to continue execution.",
+    "Register a project once via CLI: jarvis project register <id>",
   ];
 }
 

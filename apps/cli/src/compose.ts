@@ -131,6 +131,8 @@ export function compose(options: ComposeOptions = {}): ComposeResult {
     ids: systemIds,
     liveness,
     worktreeRoot: config.worktreeRoot,
+    projectsRoot: config.projectsRoot,
+    home,
     defaultProject: config.defaultProject,
     writer,
     skipReconcile: options.skipReconcile,

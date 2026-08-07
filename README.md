@@ -29,6 +29,18 @@ default_project = "reliq"
 
 Each project workspace under `projects_root/<id>/` needs `config.toml` (repo path, default branch/agent/model) plus `features/<id>/metadata.toml` and `spec.md`. See `fixtures/project-workspace/reliq/` for a sample.
 
+Register the project once before starting features:
+
+```bash
+# 1. Put Project Workspace at projects_root/<id>/ (or pass --workspace)
+# 2. Register once
+jarvis project register reliq
+# optional: jarvis project register reliq --set-default
+
+# 3. Start an approved feature (no manual SQLite seeding)
+jarvis start TCG-200
+```
+
 Runtime state is disposable SQLite at `~/.jarvis/state.sqlite`. Project Workspace holds durable product authority.
 
 ## Commands + REPL
@@ -39,6 +51,7 @@ CLI subcommands:
 
 | Command | Purpose |
 |---------|---------|
+| `jarvis project register <id>` | Register project from `projects_root/<id>` (or `--workspace`) |
 | `jarvis start <featureId>` | Start execution |
 | `jarvis status` | Project status |
 | `jarvis show <featureId>` | Feature detail |
@@ -54,3 +67,4 @@ Pass `--project <id>` when not using `default_project`.
 
 - **Human-only merge.** Jarvis never merges a feature branch to the base branch. You merge after review.
 - **`gh auth` soft-fail.** Draft PR creation uses the GitHub CLI. If `gh` is missing or unauthenticated, GitHub steps skip with a clear reason; local orchestration continues.
+- **`requestDecision` writes** are not one SQLite transaction; a mid-flight crash can leave partial decision state (see design Known limitations).

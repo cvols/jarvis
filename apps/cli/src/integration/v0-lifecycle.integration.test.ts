@@ -79,7 +79,7 @@ function copyDir(src: string, dest: string): void {
 
 function initRepo(root: string): string {
   const dir = fs.mkdtempSync(path.join(root, "repo-"));
-  git(dir, ["init", "--template=", "-b", "main"]);
+  git(dir, ["init", "--template=", "-b", "dev"]);
   git(dir, ["config", "user.name", "Jarvis Test"]);
   git(dir, ["config", "user.email", "jarvis@test.local"]);
   git(dir, ["config", "core.hooksPath", "/dev/null"]);
@@ -91,9 +91,9 @@ function initRepo(root: string): string {
 
 function attachLocalBareRemote(repoPath: string, root: string): string {
   const bare = fs.mkdtempSync(path.join(root, "bare-"));
-  git(bare, ["init", "--template=", "--bare", "-b", "main"]);
+  git(bare, ["init", "--template=", "--bare", "-b", "dev"]);
   git(repoPath, ["remote", "add", "origin", bare]);
-  git(repoPath, ["push", "-u", "origin", "main"]);
+  git(repoPath, ["push", "-u", "origin", "dev"]);
   return bare;
 }
 
@@ -120,9 +120,9 @@ async function seedWorld(opts?: { withRemote?: boolean }): Promise<World> {
   copyDir(FIXTURE_WORKSPACE, workspacePath);
 
   const repoPath = initRepo(root);
-  if (opts?.withRemote) {
-    attachLocalBareRemote(repoPath, root);
-  }
+  // refreshBaseBranch requires a configured remote; always attach local bare.
+  attachLocalBareRemote(repoPath, root);
+  void opts;
 
   const worktreeRoot = path.join(root, "worktrees");
   fs.mkdirSync(worktreeRoot, { recursive: true });
@@ -158,7 +158,7 @@ async function seedWorld(opts?: { withRemote?: boolean }): Promise<World> {
     clock,
     ids,
     worktreeRoot,
-    baseBranch: "main",
+    baseBranch: "dev",
     getPid: () => process.pid,
   };
 
@@ -327,9 +327,13 @@ describe("V0 lifecycle integration (fake agent)", () => {
         path.join(started.feature.worktreePath!, ".jarvis", "feature.json"),
       ),
     ).toBe(true);
+    expect(started.execution.baseBranch).toBe("dev");
+    expect(started.execution.baseSha).toMatch(/^[0-9a-f]{40}$/);
 
-    // No remote → upstream fails → GitHub never called
-    expect(world.github.calls).toHaveLength(0);
+    // Remote present → upstream succeeds → GitHub soft-skips (fake default)
+    expect(world.github.calls).toHaveLength(1);
+    expect(world.github.calls[0]?.method).toBe("ensureDraftFeaturePr");
+    expect(world.github.calls[0]?.input.baseBranch).toBe("dev");
     expect(started.feature.githubPrNumber).toBeNull();
 
     const answered = await answerDecision(decisionDeps, {
@@ -398,7 +402,7 @@ describe("V0 lifecycle integration (fake agent)", () => {
   });
 
   it("continues when GitHub soft-skips after successful upstream", async () => {
-    world = await seedWorld({ withRemote: true });
+    world = await seedWorld();
     const { github, baseDeps } = world;
 
     const agent = createFakeAgentAdapter({
@@ -427,7 +431,7 @@ describe("V0 lifecycle integration (fake agent)", () => {
     const result = await github.ensureDraftFeaturePr({
       repoPath: "/tmp/repo",
       branchName: "feature/x",
-      baseBranch: "main",
+      baseBranch: "dev",
       title: "t",
       body: "b",
     });

@@ -26,6 +26,19 @@ describe("createFakeGitPort", () => {
     expect(git.calls[0]?.method).toBe("ensureFeatureBranch");
   });
 
+  it("records refreshBaseBranch and returns a baseSha", async () => {
+    const git = createFakeGitPort();
+    const result = await git.refreshBaseBranch({
+      repoPath: "/repo",
+      baseBranch: "dev",
+    });
+    expect(result.baseSha).toMatch(/^fake-base-sha-/);
+    expect(git.calls[0]).toEqual({
+      method: "refreshBaseBranch",
+      input: { repoPath: "/repo", baseBranch: "dev" },
+    });
+  });
+
   it("allows override of ensureUpstream soft failure", async () => {
     const git = createFakeGitPort({
       ensureUpstream: async () => ({

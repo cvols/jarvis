@@ -27,6 +27,8 @@ type ExecutionRow = {
   adapter_session_ref: string | null;
   adapter_kind: string | null;
   worktree_path: string | null;
+  base_branch: string | null;
+  base_sha: string | null;
   callback_token_hash: string | null;
   runner_pid: number | null;
   runner_started_at_ms: number | null;
@@ -50,6 +52,8 @@ function mapExecution(row: ExecutionRow): ExecutionRecord {
     adapterSessionRef: row.adapter_session_ref,
     adapterKind: row.adapter_kind,
     worktreePath: row.worktree_path,
+    baseBranch: row.base_branch,
+    baseSha: row.base_sha,
     callbackTokenHash: row.callback_token_hash,
     runnerPid: row.runner_pid,
     runnerStartedAtMs: row.runner_started_at_ms,
@@ -88,12 +92,14 @@ export function createExecutionRepo(db: Database.Database): ExecutionRepo {
   const insert = db.prepare(`
     INSERT INTO executions (
       id, project_id, feature_id, spec_version, status, agent, model,
-      adapter_session_ref, adapter_kind, worktree_path, callback_token_hash,
+      adapter_session_ref, adapter_kind, worktree_path, base_branch, base_sha,
+      callback_token_hash,
       runner_pid, runner_started_at_ms, runner_fingerprint,
       started_at_ms, ended_at_ms, exit_summary, created_at_ms, updated_at_ms
     ) VALUES (
       @id, @project_id, @feature_id, @spec_version, @status, @agent, @model,
-      @adapter_session_ref, @adapter_kind, @worktree_path, @callback_token_hash,
+      @adapter_session_ref, @adapter_kind, @worktree_path, @base_branch, @base_sha,
+      @callback_token_hash,
       @runner_pid, @runner_started_at_ms, @runner_fingerprint,
       @started_at_ms, @ended_at_ms, @exit_summary, @created_at_ms, @updated_at_ms
     )
@@ -175,6 +181,8 @@ export function createExecutionRepo(db: Database.Database): ExecutionRepo {
           adapter_session_ref: input.adapterSessionRef ?? null,
           adapter_kind: input.adapterKind ?? null,
           worktree_path: input.worktreePath ?? null,
+          base_branch: input.baseBranch ?? null,
+          base_sha: input.baseSha ?? null,
           callback_token_hash: input.callbackTokenHash ?? null,
           runner_pid: runner?.pid ?? null,
           runner_started_at_ms: runner?.startedAtMs ?? null,

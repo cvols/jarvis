@@ -186,6 +186,8 @@ Precedence implemented now:
 
 If neither resolves to a registered project, fail clearly. Keep resolution behind a small abstraction so later `cwd` inference can insert as: explicit > cwd > default. **Do not implement cwd inference in V0.**
 
+- Projects are registered via `jarvis project register` (default workspace `projects_root/<id>`)
+
 ## 6. Feature and execution state machines
 
 Two independent machines. Agent/execution completion is never feature completion. Feature → main merge is never a Jarvis transition.
@@ -253,7 +255,7 @@ Also allowed in V0:
 
 - `awaiting_human_review` → `start` → `running` (new execution; feature not yet `complete`)
 - `failed` or `interrupted` → `start` → `running` when the prior execution is already terminal (creates a new execution; never silently rewrites history)
-- `start` on first use upserts the operational feature row from an **approved** workspace feature directory; it does not author the specification
+- `start` loads approved workspace metadata/spec and upserts the operational feature row when missing; it does not author the specification or clobber an existing feature status
 
 `complete` is only valid from `awaiting_human_review` (reject otherwise). Do not auto-transition `failed`/`interrupted` to `ready` during reconcile; leave them until the human starts again or inspects status.
 
@@ -552,6 +554,16 @@ Without Cursor or GitHub credentials, prove:
 Real Cursor smoke test: optional/manual only. CI must not depend on provider auth.
 
 GitHub soft-fail path should also be covered (skipped PR when unauthenticated).
+
+## Known limitations (V0)
+
+### requestDecision multi-step writes
+
+`requestDecision` performs multiple SQLite writes (decision create → feature status → execution status → event append) without a single transactional boundary.
+
+**Failure window:** a crash mid-sequence can leave a pending decision while feature/execution statuses lag, or statuses updated without an event row.
+
+**V0 mitigation:** Jarvis runs as a foreground single-command CLI (low concurrency). Reconcile/status/show remain the recovery surfaces. A later persistence transaction helper may close this window without changing the decision API.
 
 ## 14. Explicitly deferred
 

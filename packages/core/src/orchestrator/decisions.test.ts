@@ -284,6 +284,8 @@ function seedWorld(overrides?: {
     adapterSessionRef: "sess_1",
     adapterKind: "cursor",
     worktreePath: "/wt/TCG-200",
+    baseBranch: null,
+    baseSha: null,
     callbackTokenHash:
       overrides?.callbackTokenHash === undefined
         ? TOKEN_HASH

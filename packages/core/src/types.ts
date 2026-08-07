@@ -97,6 +97,8 @@ export type ExecutionRecord = {
   adapterSessionRef: string | null;
   adapterKind: string | null;
   worktreePath: string | null;
+  baseBranch: string | null;
+  baseSha: string | null;
   callbackTokenHash: string | null;
   runnerPid: number | null;
   runnerStartedAtMs: number | null;

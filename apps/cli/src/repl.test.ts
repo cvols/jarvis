@@ -21,6 +21,7 @@ function captureWriter() {
 function fakeApi(overrides?: Partial<JarvisApi>): JarvisApi {
   return {
     resolveProject: vi.fn((flag?: string) => flag ?? "reliq"),
+    registerProject: vi.fn(),
     start: vi.fn(),
     resume: vi.fn(),
     complete: vi.fn(),
@@ -348,6 +349,7 @@ describe("formatReplHelp", () => {
     ]) {
       expect(help).toContain(cmd);
     }
+    expect(help).toContain("jarvis project register");
     expect(help).not.toMatch(/product brain/i);
   });
 });

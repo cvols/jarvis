@@ -12,6 +12,8 @@ import {
   type EnsureWorktreeInput,
   type EnsureWorktreeResult,
   type GitPort,
+  type RefreshBaseBranchInput,
+  type RefreshBaseBranchResult,
 } from "@jarvis/core";
 
 const execFileAsync = promisify(execFile);
@@ -137,20 +139,19 @@ function assertMarkerOwnership(
 async function createBranchWithMarker(
   input: EnsureFeatureBranchInput,
 ): Promise<void> {
+  const startPoint = input.baseSha ?? input.baseBranch;
   const baseCheck = await runGit(
     input.repoPath,
-    ["rev-parse", "--verify", "--quiet", input.baseBranch],
+    ["rev-parse", "--verify", "--quiet", startPoint],
     { allowFailure: true },
   );
   if (baseCheck.code !== 0) {
-    throw new Error(`Base branch '${input.baseBranch}' not found in ${input.repoPath}`);
+    throw new Error(
+      `Base '${startPoint}' not found in ${input.repoPath}`,
+    );
   }
 
-  await runGit(input.repoPath, [
-    "branch",
-    input.branchName,
-    input.baseBranch,
-  ]);
+  await runGit(input.repoPath, ["branch", input.branchName, startPoint]);
 
   const tmp = await fsp.mkdtemp(
     path.join(input.repoPath, ".git", "jarvis-marker-"),
@@ -185,6 +186,106 @@ async function createBranchWithMarker(
   }
 }
 
+async function isWorktreeDirty(cwd: string): Promise<boolean> {
+  const status = await runGit(cwd, ["status", "--porcelain"]);
+  return status.stdout.trim().length > 0;
+}
+
+async function resolveSha(repoPath: string, rev: string): Promise<string> {
+  const result = await runGit(repoPath, ["rev-parse", rev]);
+  return result.stdout.trim();
+}
+
+async function refreshBaseBranch(
+  input: RefreshBaseBranchInput,
+): Promise<RefreshBaseBranchResult> {
+  const remote = input.remote ?? "origin";
+  const { repoPath, baseBranch } = input;
+
+  const remoteCheck = await runGit(
+    repoPath,
+    ["remote", "get-url", remote],
+    { allowFailure: true },
+  );
+  if (remoteCheck.code !== 0) {
+    throw new Error(
+      `Remote '${remote}' is not configured; cannot refresh base branch '${baseBranch}'`,
+    );
+  }
+
+  const fetch = await runGit(
+    repoPath,
+    ["fetch", remote, baseBranch],
+    { allowFailure: true },
+  );
+  if (fetch.code !== 0) {
+    throw new Error(
+      `Failed to fetch ${remote}/${baseBranch}: ${(fetch.stderr || fetch.stdout).trim()}`,
+    );
+  }
+
+  const remoteRef = `${remote}/${baseBranch}`;
+  const remoteTip = await runGit(
+    repoPath,
+    ["rev-parse", "--verify", "--quiet", remoteRef],
+    { allowFailure: true },
+  );
+  if (remoteTip.code !== 0) {
+    throw new Error(
+      `Remote tip '${remoteRef}' not found after fetch`,
+    );
+  }
+  const remoteSha = remoteTip.stdout.trim();
+
+  const worktrees = await listWorktrees(repoPath);
+  const baseCheckouts = worktrees.filter((wt) => wt.branch === baseBranch);
+  for (const wt of baseCheckouts) {
+    if (await isWorktreeDirty(wt.path)) {
+      throw new ConflictError(
+        `Local base branch '${baseBranch}' has uncommitted (dirty) changes in ${wt.path}`,
+      );
+    }
+  }
+
+  const localExists = await branchExists(repoPath, baseBranch);
+  if (!localExists) {
+    await runGit(repoPath, ["branch", baseBranch, remoteSha]);
+    return { baseSha: await resolveSha(repoPath, baseBranch) };
+  }
+
+  const localSha = await resolveSha(repoPath, baseBranch);
+  if (localSha === remoteSha) {
+    return { baseSha: localSha };
+  }
+
+  const canFf = await runGit(
+    repoPath,
+    ["merge-base", "--is-ancestor", localSha, remoteSha],
+    { allowFailure: true },
+  );
+  if (canFf.code !== 0) {
+    throw new ConflictError(
+      `Local base branch '${baseBranch}' has diverged from ${remoteRef} and cannot be fast-forwarded`,
+    );
+  }
+
+  // Fast-forward only. Never hard-reset. Never force-push.
+  if (baseCheckouts.length > 0) {
+    for (const wt of baseCheckouts) {
+      await runGit(wt.path, ["merge", "--ff-only", remoteRef]);
+    }
+  } else {
+    await runGit(repoPath, [
+      "update-ref",
+      `refs/heads/${baseBranch}`,
+      remoteSha,
+      localSha,
+    ]);
+  }
+
+  return { baseSha: await resolveSha(repoPath, baseBranch) };
+}
+
 async function ensureFeatureBranch(
   input: EnsureFeatureBranchInput,
 ): Promise<EnsureFeatureBranchResult> {
@@ -192,7 +293,7 @@ async function ensureFeatureBranch(
   if (exists) {
     const marker = await readMarkerOnBranch(input.repoPath, input.branchName);
     assertMarkerOwnership(marker, input);
-    // Never reset an existing branch - tip is left untouched.
+    // Never reset an existing branch - tip is left untouched (no auto-rebase).
     return { branchName: input.branchName, created: false };
   }
 
@@ -309,6 +410,7 @@ async function ensureUpstream(
 
 export function createGitPort(): GitPort {
   return {
+    refreshBaseBranch,
     ensureFeatureBranch,
     ensureWorktree,
     ensureUpstream,

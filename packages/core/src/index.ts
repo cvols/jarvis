@@ -26,6 +26,9 @@ export {
   ValidationError,
 } from "./errors.js";
 
+export { resolveProjectId } from "./project-resolution.js";
+export type { ResolveProjectIdInput } from "./project-resolution.js";
+
 export { transitionFeature } from "./state/feature-machine.js";
 export type { FeatureEvent } from "./state/feature-machine.js";
 export { transitionExecution } from "./state/execution-machine.js";

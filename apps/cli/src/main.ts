@@ -14,6 +14,7 @@ import {
   runStatus,
 } from "./commands/index.js";
 import { createStdoutWriter } from "./render.js";
+import { runRepl } from "./repl.js";
 import { JarvisError } from "@jarvis/core";
 
 function collectOption(value: string, previous: string[]): string[] {
@@ -184,13 +185,17 @@ async function main(): Promise<void> {
   program.exitOverride();
   program.showHelpAfterError(false);
 
-  // Task 14 adds REPL; bare `jarvis` shows help for now.
-  if (argv.length === 0) {
-    program.outputHelp();
-    return;
-  }
-
   try {
+    if (argv.length === 0) {
+      const writer = createStdoutWriter();
+      const { api } = compose({
+        env: process.env,
+        jarvisBin: defaultJarvisBin(),
+      });
+      await runRepl({ api, writer });
+      return;
+    }
+
     await program.parseAsync(process.argv);
   } catch (error) {
     // Commander uses exitCode for --help/-V; treat those as success.

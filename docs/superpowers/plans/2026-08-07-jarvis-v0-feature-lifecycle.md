@@ -25,6 +25,11 @@
 - Never use em dash in user-facing copy; use plain dash `-`
 - Do not commit secrets or `~/.jarvis` runtime state into the repo
 - Prefer quality/simplicity over development-cost shortcuts
+- Configured base branch is project-specific (reliq: `dev`, not assumed `main`)
+- Before agent start: refresh base (fetch + safe fast-forward) → create/ensure feature branch from that SHA → dedicated worktree; agent workspace is ONLY that worktree
+- Features/agents never share branch, worktree, CWD, or uncommitted changes
+- Never hard-reset/discard base work; never force-push; fail clearly on dirty/diverged base
+- Persist `base_branch` + `base_sha` on each execution at start
 
 ## File structure (create)
 
@@ -212,6 +217,8 @@ describe("ports", () => {
     expectTypeOf<AgentAdapter>().toHaveProperty("start");
     expectTypeOf<AgentAdapter>().toHaveProperty("resume");
     expectTypeOf<GitPort>().toHaveProperty("ensureFeatureBranch");
+    expectTypeOf<GitPort>().toHaveProperty("refreshBaseBranch");
+    expectTypeOf<GitPort>().toHaveProperty("ensureWorktree");
     expectTypeOf<GitHubPort>().toHaveProperty("ensureDraftFeaturePr");
     expectTypeOf<PersistencePort>().toBeObject();
   });
@@ -627,14 +634,22 @@ EOF
 - Produces: real git via `child_process`; fake for tests
 
 Real impl must:
-- `ensureFeatureBranch` create from base if missing; if exists, validate ownership via jarvis marker ref/note or stored expected branch on feature row + reject unrelated
-- never reset existing branch
-- `ensureWorktree` under `worktreeRoot/project/featureId`
+- `refreshBaseBranch({ repoPath, baseBranch, remote })` → `{ baseSha }`:
+  - fetch remote
+  - fail clearly if local base has uncommitted changes
+  - fail clearly if local base has diverged / cannot fast-forward cleanly
+  - fast-forward local base to `origin/<baseBranch>` when safe
+  - never hard-reset, never discard human work, never force-push
+- `ensureFeatureBranch` create from the **resolved baseSha** if missing; if exists, validate ownership via jarvis marker; never reset tip
+- never reset existing feature branch tip to discard agent work
+- `ensureWorktree` under `worktreeRoot/project/featureId` only (one worktree per feature)
 - `ensureUpstream` push without `--force`; return soft failure info
 
-V0 ownership validation (minimal): store `branch_name` on feature at first create; if branch exists and feature row already has different `branch_name`, conflict; if branch exists with no jarvis feature association in DB for this project, conflict unless this is first bind and branch tip equals newly created expectation - simplest rule: **only adopt existing branch if `features.branch_name` already equals it for this feature id; otherwise if branch exists and feature has null branch_name, require branch to have been created in this operation or contain commit message / file `.jarvis-feature` marker written only by Jarvis on create.** Practical V0: on create, write `.jarvis/feature.json` in repo root of the feature branch with `{ featureId, projectId }` and validate that file on adopt.
+V0 ownership validation (minimal): on create, write `.jarvis/feature.json` on the feature branch with `{ featureId, projectId }` and validate that file on adopt.
 
-- [ ] **Step 1: Tests on temp git repo** - create branch+worktree; refuse reset; refuse adopting unmarked foreign branch
+Isolation: two features must get different branch names and different worktree paths; agents must never share CWD.
+
+- [ ] **Step 1: Tests on temp git repo** - refreshBaseBranch fast-forward; dirty base fails; diverged base fails; create branch from exact baseSha + worktree; refuse reset; refuse unmarked foreign branch; second feature gets distinct worktree
 - [ ] **Step 2: FAIL**
 - [ ] **Step 3: Implement**
 - [ ] **Step 4: PASS**
@@ -657,7 +672,7 @@ EOF
 
 **Interfaces:**
 - Consumes: `GitHubPort`
-- Produces: impl that runs `gh`; skips on auth failure; **no merge method**
+- Produces: impl that runs `gh`; skips on auth failure; **no merge method**; draft PR base = configured project base branch (not hard-coded `main`)
 
 - [ ] **Step 1: Write tests**
 
@@ -723,7 +738,14 @@ Runner must persist `RunnerIdentity` when child starts; clear on terminal states
 
 Reconcile rules per spec section 11.
 
-- [ ] **Step 1: Write failing orchestrator tests** (in-memory persistence + fake git + fake github skipped + fake agent): start → running; ask path; answer≠running; resume→running; complete; stale specVersion resume throws `StaleSpecError`; duplicate non-terminal start throws
+`startFeatureExecution` sequencing (mandatory before agent launch):
+1. refreshBaseBranch → baseSha
+2. ensureFeatureBranch from that SHA
+3. ensureWorktree (dedicated path)
+4. persist base_branch + base_sha on execution
+5. only then adapter.start with workspace = that worktree
+
+- [ ] **Step 1: Write failing orchestrator tests** (in-memory persistence + fake git + fake github skipped + fake agent): start → running; ask path; answer≠running; resume→running; complete; stale specVersion resume throws `StaleSpecError`; duplicate non-terminal start throws; **assert refreshBaseBranch called before ensureFeatureBranch and before agent.start**; persist baseSha on execution
 - [ ] **Step 2: FAIL**
 - [ ] **Step 3: Implement orchestrator + runner + reconcile**
 - [ ] **Step 4: PASS**
@@ -900,6 +922,42 @@ Do not push if auth or name is missing.
 
 ---
 
+### Task 17: Safe base refresh + dedicated worktree isolation (spec gap follow-up)
+
+> Added after design amendment: base refresh before branch/worktree; project base may be `dev`; persist `base_sha`; never share worktrees across features. Tasks 8–11 may already exist without this - implement as a focused follow-up.
+
+**Files:**
+- Modify: `packages/core/src/ports/git.ts` - add `refreshBaseBranch`
+- Modify: `apps/cli/src/infra/git-port.ts` + tests
+- Modify: `packages/core/src/testing/fake-git.ts`
+- Modify: persistence schema/repos for `base_branch` / `base_sha` on executions (migration)
+- Modify: `packages/core/src/orchestrator/lifecycle.ts` - call refresh before branch/worktree; refuse agent start if refresh fails; persist base metadata
+- Modify: integration tests - base branch `dev` (or configurable); assert agent workspace isolation; two-feature distinct worktrees
+
+**Behavior:**
+- fetch + safe fast-forward only
+- fail on dirty or diverged local base
+- never hard-reset / force-push
+- feature branch created from resolved base SHA on first create
+- PR base = configured defaultBranch
+- no agent planning until refresh → branch → worktree succeed
+
+- [ ] **Step 1: Failing tests for refresh / dirty / diverge / ordering / base_sha persistence / two-feature isolation**
+- [ ] **Step 2: Implement port + git + orchestrator + migration**
+- [ ] **Step 3: Update fixtures (`defaultBranch = "dev"` for reliq sample)
+- [ ] **Step 4: Full `pnpm test` green**
+- [ ] **Step 5: Commit**
+
+```bash
+git commit -am "$(cat <<'EOF'
+feat: refresh configured base branch before feature worktree isolation
+
+EOF
+)"
+```
+
+---
+
 ## Plan self-review
 
 ### Spec coverage
@@ -913,12 +971,13 @@ Do not push if auth or name is missing.
 | Persistence + events + runner identity | 4, 10 |
 | Decision durability ordering | 5, 7 |
 | jarvis ask trusted callback | 7, 13 |
-| Git worktree + branch safety | 8 |
+| Git worktree + branch safety | 8, 17 |
+| Safe base refresh + base_sha + isolation | 17 |
 | GitHub draft PR soft-fail / no merge | 9, 11 |
 | Cursor adapter | 12 |
 | CLI + REPL | 13, 14 |
 | Reconcile / recovery_required | 10 |
-| Fake-adapter V0 gate test | 11 |
+| Fake-adapter V0 gate test | 11, 17 |
 | Deferred scope not built | Global constraints |
 | gh repo create boundary | 16 |
 

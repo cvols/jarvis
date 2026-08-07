@@ -9,7 +9,7 @@
 Jarvis is a local-first developer orchestration system. Long term it is a product/engineering control plane for AI coding agents. V0 proves the **orchestration engine** only:
 
 - Load an approved feature specification from a Project Workspace
-- Create/reuse a feature branch and dedicated worktree
+- Create/reuse a feature branch from a freshly refreshed configured base branch, with a dedicated Jarvis-managed worktree (never shared across features/agents)
 - Create/reuse a draft feature PR when GitHub is available; soft-fail GitHub integration when authentication/remote access is unavailable
 - Launch one coding-agent adapter (Cursor Agent CLI)
 - Support structured `NEEDS_DECISION` via `jarvis ask`
@@ -171,7 +171,7 @@ Jarvis must not rewrite durable product metadata on every pause/resume. Orchestr
 **`<projectWorkspace>/config.toml`**
 
 - `repoPath` (allowlisted absolute path to the target code repository)
-- `defaultBranch` (usually `main`)
+- `defaultBranch` / base branch (project-specific; e.g. `dev` for reliq, not assumed `main`)
 - `defaultAgent` (e.g. `cursor`) - separate from model
 - `defaultModel` (e.g. `grok-4.5-fast`) - separate from agent
 - `githubRemote` / `githubRepo` (`owner/name`) for push + PR operations
@@ -319,9 +319,9 @@ Adapters emit normalized events; CLI renderer decides presentation:
 
 **projects** - registered projects, workspace path, repo path, default agent/model, …
 
-**features** - operational row: id, project_id, orchestration `status`, cached/observed spec version, branch_name, worktree_path, github_pr_number/url, timestamps
+**features** - operational row: id, project_id, orchestration `status`, cached/observed spec version, branch_name, worktree_path, github_pr_number/url, timestamps; optionally cache last known `base_branch` / `base_sha` for display
 
-**executions** - id, project_id, feature_id, pinned `spec_version`, status, agent, model, opaque `adapter_session_ref`, `adapter_kind`, worktree_path, callback token hash/fields, started_at, ended_at, exit_summary, plus minimal ephemeral runner identity while `running` (e.g. child PID, process-start fingerprint/identity to reduce PID-reuse mistakes, last-known runner timestamp). Exact fields are an implementation detail and must stay minimal.
+**executions** - id, project_id, feature_id, pinned `spec_version`, status, agent, model, opaque `adapter_session_ref`, `adapter_kind`, worktree_path, **`base_branch`**, **`base_sha`** (exact commit the feature branch was created from or last verified against at start - for audit/debugging), callback token hash/fields, started_at, ended_at, exit_summary, plus minimal ephemeral runner identity while `running` (e.g. child PID, process-start fingerprint/identity to reduce PID-reuse mistakes, last-known runner timestamp). Exact fields are an implementation detail and must stay minimal.
 
 **decisions** - id, project_id, feature_id, execution_id, spec_version, status (`pending`|`answered`), type, question, why, options_json, recommendation, repo_context, answer, answered_at, workspace_path (durable file), scope (`feature` in V0; `project` reserved)
 
@@ -410,30 +410,83 @@ Uses same `sessionRef`, pinned spec content/version, and authoritative answered 
 
 ## 10. Git / worktree / GitHub
 
+### Isolation rule (hard)
+
+Each feature has its own dedicated branch and Jarvis-managed worktree. Multiple agents/features must **never** share:
+
+- branch
+- worktree path
+- current working directory
+- uncommitted filesystem changes
+
+Layout:
+
+```text
+origin/<baseBranch>          # e.g. origin/dev for reliq
+        ↓ fetch + safe update
+local <baseBranch>
+        ↓ create from exact base SHA
+feature/<FEATURE-ID>-<slug>
+        ↓
+~/.jarvis/worktrees/<project>/<FEATURE-ID>/
+        ← coding agent --workspace ONLY here
+```
+
+A second feature uses a different branch and a different worktree under the same project. Agents must not create their own worktrees or switch branches independently.
+
 ### Ports
 
-**GitPort:** `ensureFeatureBranch`, `ensureWorktree`, push/upstream helpers as needed. Never reset an existing feature branch. Never force-push to main. No delete-branch API in V0.
+**GitPort** (conceptual; names may refine in code):
 
-**GitHubPort:** `ensureDraftFeaturePr` returning `created` | `exists` | `skipped` (unauthenticated/unavailable). **No merge-to-main method.** “Jarvis cannot merge feature → main” means no supported application capability or API path in V0 (OS/GitHub credentials may still exist outside Jarvis).
+- `refreshBaseBranch` - fetch remote; safely update local configured base branch; return resolved `baseSha`
+- `ensureFeatureBranch` - create from the resolved base SHA if missing; if exists, validate ownership for this feature/repo (fail clearly on conflict; do not reset tip to discard work)
+- `ensureWorktree` - dedicated path under `worktree_root/<project>/<FEATURE-ID>/`
+- push/upstream helpers as needed
+
+Never hard-reset or discard human work on the base branch automatically. Never force-push. No delete-branch API in V0. Never force-push to the configured base branch or to `main`.
+
+**GitHubPort:** `ensureDraftFeaturePr` returning `created` | `exists` | `skipped` (unauthenticated/unavailable). **No merge-to-main method.** “Jarvis cannot merge feature → main” means no supported application capability or API path in V0 (OS/GitHub credentials may still exist outside Jarvis). Feature PRs target the project’s configured base branch (e.g. `dev`), not a hard-coded `main`.
 
 **LinearPort:** reserved stub; unused by V0 lifecycle. Linear is never product-intent authority.
 
-### Lifecycle on start
+### Safe base refresh
 
-1. Resolve allowlisted `repoPath` + base branch  
+Before any feature branch creation for a new start:
+
+1. Verify the configured base branch exists (local and/or remote tracking).  
+2. `git fetch` the configured remote.  
+3. Inspect local base branch state.  
+4. Fast-forward local base to `origin/<baseBranch>` when that is a clean fast-forward.  
+5. **Fail clearly** (do not auto-fix) if:
+   - local base has uncommitted changes
+   - local base has diverged / local-only commits that make fast-forward ambiguous
+   - fetch/auth/remote access fails in a way that prevents knowing current remote tip
+6. Never `git pull` blindly on a dirty tree. Never hard-reset base to discard work. Never force-push.
+
+Persist the resolved **base SHA** (and base branch name) on the execution record when starting, for audit/debugging.
+
+### Lifecycle on start (sequencing is mandatory)
+
+**No coding agent may begin planning or implementation until steps 1–6 succeed.**
+
+1. Resolve allowlisted `repoPath` + configured **base branch** (project-specific; reliq uses `dev`)  
 2. Load approved specification + metadata (`specVersion`)  
-3. Derive stable branch `feature/<FEATURE-ID>-<slug>`  
-4. `ensureFeatureBranch` - create from base if missing; if exists, validate it belongs to this registered feature/repo (fail clearly on conflict; do not blindly adopt unrelated same-named branches; do not reset)  
-5. `ensureWorktree` under configurable `worktree_root/<project>/<FEATURE-ID>/`  
-6. Ensure feature branch pushed to configured remote (**no force-push**). If push fails → continue local loop; GitHub soft-fails with clear reason  
-7. `ensureDraftFeaturePr` only after upstream exists (or soft-fail if push/auth failed)  
-8. Launch adapter with worktree as workspace  
+3. `refreshBaseBranch` → resolved `baseSha`  
+4. Derive stable branch `feature/<FEATURE-ID>-<slug>`  
+5. `ensureFeatureBranch` from that exact `baseSha` (create if missing; ownership-validate if present; do not reset an existing feature branch’s tip)  
+6. `ensureWorktree` under configurable `worktree_root/<project>/<FEATURE-ID>/` only  
+7. Persist `base_branch` + `base_sha` on the execution (and feature metadata as useful)  
+8. Ensure feature branch pushed to configured remote (**no force-push**). If push fails → continue local loop; GitHub soft-fails with clear reason  
+9. `ensureDraftFeaturePr` only after upstream exists (or soft-fail if push/auth failed); PR base = configured base branch  
+10. Launch adapter with `--workspace` = that feature worktree only  
 
-Jarvis owns worktrees; Cursor receives `--workspace` only (do not use Cursor `--worktree` for V0 ownership).
+Jarvis owns this entire git/worktree lifecycle. Cursor receives `--workspace` only (do **not** use Cursor `--worktree` for V0 ownership). Agents must not create alternate worktrees or switch the shared repo checkout.
 
-New executions reuse the same feature branch/worktree/PR. Feature branches are never auto-deleted in V0.
+New executions for the **same** feature reuse that feature’s branch/worktree/PR (still after a successful base refresh attempt when starting a new execution - see below). Feature branches are never auto-deleted in V0.
 
-Draft PR body documents human-merge-only. Branch protection on `main` is external defense-in-depth, not V0 automation.
+When starting a **new** execution on an existing feature branch: still refresh base for audit context and record the current remote base SHA on the new execution, but do **not** rebase/reset the existing feature branch onto base automatically in V0 (that would rewrite agent work). Document that integrating latest base into an existing feature branch is a later concern.
+
+Draft PR body documents human-merge-only. Branch protection on the integration branch (e.g. `dev` / `main`) is external defense-in-depth, not V0 automation.
 
 ## 11. Crash / restart recovery
 
@@ -459,7 +512,8 @@ Keep V0 reconciliation simple and deterministic.
 | Concern | Control |
 |---------|---------|
 | Repositories | Only registered allowlisted `repoPath` |
-| Worktrees | Only under configurable `worktree_root` |
+| Worktrees | Only under configurable `worktree_root`; one worktree path per feature; agents never share CWD/branch |
+| Base branch | Safe fetch + fast-forward only; fail on dirty/diverged base; never hard-reset or force-push |
 | Callback | Token bound to `running` execution |
 | Secrets | Provider/OS auth; not in specs or git |
 | Destructive git | Not exposed |
@@ -474,7 +528,7 @@ Keep V0 reconciliation simple and deterministic.
 | Unit core | State transitions; answer≠resume; stale specVersion; ask auth; project resolution |
 | Unit persistence | Migrations; answer durability ordering; one non-terminal execution invariant |
 | Adapter | Fake child process / fixtures → `AgentRun` + events (no live Cursor in CI) |
-| Git/GitHub | Temp git repos; mocked GitHubPort |
+| Git/GitHub | Temp git repos; mocked GitHubPort; base refresh fast-forward + dirty/diverged fail cases; dedicated worktree isolation |
 | CLI | Parse → API; renderer mapping |
 | **Integration (required for V0 done)** | Fake `AgentAdapter` full lifecycle (below) |
 
@@ -484,8 +538,8 @@ Without Cursor or GitHub credentials, prove:
 
 1. Approved spec loaded  
 2. Start  
-3. Feature branch + worktree created  
-4. Fake agent run  
+3. Feature branch + dedicated worktree created from refreshed base SHA; agent workspace is only that worktree  
+4. Fake agent run (only after base refresh → branch → worktree succeeded)  
 5. `jarvis ask` → blocked decision  
 6. Durable answer  
 7. Resume same execution/session  
@@ -529,8 +583,8 @@ GitHub soft-fail path should also be covered (skipped PR when unauthenticated).
 V0 is complete when:
 
 1. Approved feature specification loads from Project Workspace (origin-agnostic API)  
-2. Feature branch created/identified from base; worktree under configurable root  
-3. Branch push + draft feature PR when GitHub available; soft-fail otherwise  
+2. Configured base branch safely refreshed (fetch + fast-forward or clear failure); feature branch created/identified from that base SHA; dedicated worktree under configurable root; agent workspace isolated to that worktree only  
+3. Branch push + draft feature PR when GitHub available (PR targets configured base branch); soft-fail otherwise  
 4. One AgentAdapter (Cursor) launched and managed only through Jarvis  
 5. `jarvis ask` creates pending decision; feature/execution block correctly  
 6. `answer` then `resume` are separate; same session; pinned specVersion enforced  

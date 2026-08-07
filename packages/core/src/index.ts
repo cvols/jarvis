@@ -26,6 +26,11 @@ export {
   ValidationError,
 } from "./errors.js";
 
+export { transitionFeature } from "./state/feature-machine.js";
+export type { FeatureEvent } from "./state/feature-machine.js";
+export { transitionExecution } from "./state/execution-machine.js";
+export type { ExecutionEvent } from "./state/execution-machine.js";
+
 export type {
   AgentAdapter,
   ClockPort,

@@ -27,6 +27,7 @@ import {
   createFsProjectWorkspace,
   createSqlitePersistence,
 } from "@jarvis/persistence";
+import { createGitHubPort } from "../infra/github-port.js";
 import { createGitPort } from "../infra/git-port.js";
 
 const REPO_ROOT = path.resolve(
@@ -200,6 +201,60 @@ function orchestratorApiSurface() {
   };
 }
 
+async function waitUntil(
+  predicate: () => boolean | Promise<boolean>,
+  timeoutMs = 1000,
+): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (await predicate()) return;
+    await new Promise((r) => setTimeout(r, 5));
+  }
+  throw new Error("waitUntil timed out");
+}
+
+function githubPortMethodNamesFromSource(src: string): string[] {
+  const match = src.match(/export interface GitHubPort\s*\{([\s\S]*?)\n\}/);
+  if (!match) {
+    throw new Error("GitHubPort interface not found in github.ts");
+  }
+  return [...match[1].matchAll(/^\s+(\w+)\(/gm)].map((m) => m[1]!);
+}
+
+function githubPortCallableKeys(port: GitHubPort): string[] {
+  return Object.keys(port).filter(
+    (key) => typeof (port as Record<string, unknown>)[key] === "function",
+  );
+}
+
+const BANNED_MERGE_METHODS = ["merge", "mergeToMain", "mergeFeatureToMain"];
+
+function assertNoMergeMethods(methodNames: readonly string[]): void {
+  for (const name of methodNames) {
+    expect(name.toLowerCase()).not.toMatch(/merge/);
+  }
+  for (const banned of BANNED_MERGE_METHODS) {
+    expect(methodNames).not.toContain(banned);
+  }
+}
+
+function assertGitHubPortHasNoMergePath(): void {
+  const githubSrc = fs.readFileSync(GITHUB_PORT_SRC, "utf8");
+  expect(githubSrc).not.toMatch(/merge/i);
+
+  const interfaceMethods = githubPortMethodNamesFromSource(githubSrc);
+  expect(interfaceMethods.length).toBeGreaterThan(0);
+  assertNoMergeMethods(interfaceMethods);
+  assertNoMergeMethods(githubPortCallableKeys(createFakeGitHubPort()));
+  assertNoMergeMethods(githubPortCallableKeys(createGitHubPort()));
+
+  const api = orchestratorApiSurface();
+  assertNoMergeMethods(Object.keys(api));
+  expect(api).not.toHaveProperty("merge");
+  expect(api).not.toHaveProperty("mergeToMain");
+  expect(api).not.toHaveProperty("mergeFeatureToMain");
+}
+
 describe("V0 lifecycle integration (fake agent)", () => {
   let world: World | undefined;
 
@@ -212,6 +267,12 @@ describe("V0 lifecycle integration (fake agent)", () => {
     world = await seedWorld();
     const { persistence, decisionDeps, baseDeps, repoPath, workspacePath } =
       world;
+
+    let sawRunning = false;
+    let releaseResume!: () => void;
+    const resumeGate = new Promise<void>((resolve) => {
+      releaseResume = resolve;
+    });
 
     const agent = createFakeAgentAdapter({
       sessionRef: "fake-session-1",
@@ -229,6 +290,8 @@ describe("V0 lifecycle integration (fake agent)", () => {
       },
       async *resumeEvents(input) {
         yield { type: "execution_started" };
+        sawRunning = true;
+        await resumeGate;
         yield {
           type: "progress",
           message: `Applying answer: ${input.answer.answer}`,
@@ -297,10 +360,25 @@ describe("V0 lifecycle integration (fake agent)", () => {
     expect(afterAnswerExec?.status).toBe("blocked_on_decision");
     expect(afterAnswerExec?.id).toBe(started.execution.id);
 
-    const resumed = await resumeFeatureExecution(deps, {
+    const resumedPromise = resumeFeatureExecution(deps, {
       projectId: PROJECT_ID,
       featureId: FEATURE_ID,
     });
+
+    await waitUntil(() => sawRunning);
+    const midFeature = await persistence.features.getById(
+      PROJECT_ID,
+      FEATURE_ID,
+    );
+    const midExec = await persistence.executions.getNonTerminalByFeature(
+      PROJECT_ID,
+      FEATURE_ID,
+    );
+    expect(midFeature?.status).toBe("running");
+    expect(midExec?.status).toBe("running");
+
+    releaseResume();
+    const resumed = await resumedPromise;
     expect(resumed.execution.id).toBe(started.execution.id);
     expect(resumed.execution.adapterSessionRef).toBe("fake-session-1");
     expect(resumed.execution.status).toBe("completed");
@@ -316,23 +394,7 @@ describe("V0 lifecycle integration (fake agent)", () => {
     );
     expect(finalExecution?.status).toBe("completed");
 
-    // No Jarvis merge-to-main path
-    const githubSrc = fs.readFileSync(GITHUB_PORT_SRC, "utf8");
-    expect(githubSrc).not.toMatch(/merge/i);
-    const githubKeys = Object.keys(
-      Object.getOwnPropertyDescriptors({} as GitHubPort),
-    );
-    expect(githubKeys).not.toContain("merge");
-    expect(githubKeys).not.toContain("mergeToMain");
-    expect(githubKeys).not.toContain("mergeFeatureToMain");
-
-    const api = orchestratorApiSurface();
-    for (const key of Object.keys(api)) {
-      expect(key.toLowerCase()).not.toMatch(/merge/);
-    }
-    expect(api).not.toHaveProperty("merge");
-    expect(api).not.toHaveProperty("mergeToMain");
-    expect(api).not.toHaveProperty("mergeFeatureToMain");
+    assertGitHubPortHasNoMergePath();
   });
 
   it("continues when GitHub soft-skips after successful upstream", async () => {

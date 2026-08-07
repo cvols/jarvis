@@ -1,0 +1,11 @@
+.worktrees/
+.superpowers/
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+.env
+.env.*
+*.db
+*.sqlite
+coverage/

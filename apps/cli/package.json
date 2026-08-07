@@ -6,7 +6,8 @@
   "main": "src/index.ts",
   "exports": {
     ".": "./src/index.ts",
-    "./infra/git-port": "./src/infra/git-port.ts"
+    "./infra/git-port": "./src/infra/git-port.ts",
+    "./infra/github-port": "./src/infra/github-port.ts"
   },
   "scripts": {
     "build": "tsc -b",

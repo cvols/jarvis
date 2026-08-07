@@ -15,7 +15,12 @@ const transitions: Record<
   ExecutionStatus,
   Partial<Record<ExecutionEvent["type"], ExecutionStatus>>
 > = {
-  created: { START: "running" },
+  created: {
+    START: "running",
+    // Orphaned created (e.g. crash before agent start) may be terminalized by reconcile
+    EXECUTION_FAILED: "failed",
+    EXECUTION_INTERRUPTED: "interrupted",
+  },
   running: {
     DECISION_REQUESTED: "blocked_on_decision",
     BLOCKED: "blocked_on_decision",

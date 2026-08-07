@@ -581,20 +581,7 @@ export async function resumeFeatureExecution(
   const callbackToken = newCallbackToken();
   const callbackTokenHash = hashCallbackToken(callbackToken);
 
-  // Transition to running before launching adapter
-  await persistence.features.update(input.projectId, input.featureId, {
-    status: transitionFeature(feature.status, { type: "RESUME_SUCCEEDED" }),
-  });
-  await persistence.executions.update(execution.id, {
-    status: transitionExecution(execution.status, {
-      type: "RESUME_SUCCEEDED",
-    }),
-    callbackTokenHash,
-    startedAtMs: clock.nowMs(),
-    endedAtMs: null,
-    exitSummary: null,
-  });
-
+  // Launch adapter while still blocked; claim running only after AgentRun exists
   let agentRun;
   try {
     agentRun = await agent.resume({
@@ -611,17 +598,25 @@ export async function resumeFeatureExecution(
       },
     });
   } catch (error) {
-    // Resume launch failed → remain blocked
-    await persistence.features.update(input.projectId, input.featureId, {
-      status: "needs_decision",
-    });
-    await persistence.executions.update(execution.id, {
-      status: "blocked_on_decision",
-      callbackTokenHash: null,
-      ...clearRunnerPatch(),
-    });
+    // Remain blocked_on_decision / needs_decision - never claimed running
     throw error;
   }
+
+  await persistence.features.update(input.projectId, input.featureId, {
+    status: transitionFeature(feature.status, { type: "RESUME_SUCCEEDED" }),
+  });
+  await persistence.executions.update(execution.id, {
+    status: transitionExecution(execution.status, {
+      type: "RESUME_SUCCEEDED",
+    }),
+    adapterSessionRef: agentRun.sessionRef,
+    adapterKind: agent.kind,
+    worktreePath,
+    callbackTokenHash,
+    startedAtMs: clock.nowMs(),
+    endedAtMs: null,
+    exitSummary: null,
+  });
 
   const runningFeature = await persistence.features.getById(
     input.projectId,

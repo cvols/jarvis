@@ -82,6 +82,15 @@ describe("execution machine", () => {
     expect(transitionExecution("created", { type: "START" })).toBe("running");
   });
 
+  it("reconcile may interrupt orphaned created", () => {
+    expect(
+      transitionExecution("created", { type: "EXECUTION_INTERRUPTED" }),
+    ).toBe("interrupted");
+    expect(transitionExecution("created", { type: "EXECUTION_FAILED" })).toBe(
+      "failed",
+    );
+  });
+
   it("keeps blocked_on_decision after answer until resume", () => {
     expect(
       transitionExecution("blocked_on_decision", { type: "DECISION_ANSWERED" }),

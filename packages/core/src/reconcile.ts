@@ -49,9 +49,6 @@ async function markInterrupted(
   execution: ExecutionRecord,
   reason: string,
 ): Promise<void> {
-  const nextFeature = transitionFeature(feature.status, {
-    type: "EXECUTION_INTERRUPTED",
-  });
   const nextExecution = transitionExecution(execution.status, {
     type: "EXECUTION_INTERRUPTED",
   });
@@ -66,9 +63,18 @@ async function markInterrupted(
     runnerFingerprint: null,
     callbackTokenHash: null,
   });
-  await deps.persistence.features.update(feature.projectId, feature.id, {
-    status: nextFeature,
-  });
+
+  // Only interrupt feature when legal (e.g. running). Leave ready alone when
+  // terminalizing an orphaned created execution so START remains available.
+  if (feature.status === "running") {
+    const nextFeature = transitionFeature(feature.status, {
+      type: "EXECUTION_INTERRUPTED",
+    });
+    await deps.persistence.features.update(feature.projectId, feature.id, {
+      status: nextFeature,
+    });
+  }
+
   await deps.persistence.events.append({
     projectId: feature.projectId,
     featureId: feature.id,
@@ -96,6 +102,18 @@ export async function reconcileProject(
 
     // Preserve blocked / needs_decision (pending or answered-but-not-resumed)
     if (execution.status === "blocked_on_decision") {
+      continue;
+    }
+
+    // Orphaned created blocks START forever unless terminalized
+    if (execution.status === "created") {
+      await markInterrupted(
+        deps,
+        feature,
+        execution,
+        "recovery_required: orphaned created execution",
+      );
+      interruptedExecutionIds.push(execution.id);
       continue;
     }
 

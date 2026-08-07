@@ -639,7 +639,7 @@ describe("answer / resume / complete", () => {
       release = resolve;
     });
 
-    const agent = createFakeAgentAdapter({
+    const baseAgent = createFakeAgentAdapter({
       sessionRef: "fake-session-1",
       async *resumeEvents() {
         yield { type: "execution_started" };
@@ -648,6 +648,13 @@ describe("answer / resume / complete", () => {
         yield { type: "execution_completed", summary: "finished after answer" };
       },
     });
+    const agent = {
+      ...baseAgent,
+      async resume(input: Parameters<typeof baseAgent.resume>[0]) {
+        const run = await baseAgent.resume(input);
+        return { ...run, sessionRef: "fake-session-resumed" };
+      },
+    };
 
     const resumed = resumeFeatureExecution(
       {
@@ -662,12 +669,63 @@ describe("answer / resume / complete", () => {
 
     await waitUntil(() => sawRunning);
     const mid = await world.persistence.features.getById("reliq", "TCG-200");
+    const midExec =
+      await world.persistence.executions.getNonTerminalByFeature(
+        "reliq",
+        "TCG-200",
+      );
     expect(mid?.status).toBe("running");
+    expect(midExec?.status).toBe("running");
+    expect(midExec?.adapterSessionRef).toBe("fake-session-resumed");
 
     release();
     const result = await resumed;
     expect(result.feature.status).toBe("awaiting_human_review");
     expect(result.execution.status).toBe("completed");
+  });
+
+  it("resume launch failure stays blocked and never claims running", async () => {
+    const world = seedReadyWorld();
+    await startAskBlocked(world);
+    await answerDecision(
+      {
+        persistence: world.persistence,
+        workspace: world.workspace,
+        clock: world.clock,
+        ids: world.ids,
+      },
+      { projectId: "reliq", featureId: "TCG-200", answer: "40" },
+    );
+
+    const baseAgent = createFakeAgentAdapter({ sessionRef: "fake-session-1" });
+    const agent = {
+      ...baseAgent,
+      async resume() {
+        throw new Error("adapter resume failed");
+      },
+    };
+
+    await expect(
+      resumeFeatureExecution(
+        {
+          ...world,
+          agent,
+          worktreeRoot: "/wt",
+          baseBranch: "main",
+          getPid: () => 55,
+        },
+        { projectId: "reliq", featureId: "TCG-200" },
+      ),
+    ).rejects.toThrow(/adapter resume failed/);
+
+    const feature = await world.persistence.features.getById("reliq", "TCG-200");
+    const execution =
+      await world.persistence.executions.getNonTerminalByFeature(
+        "reliq",
+        "TCG-200",
+      );
+    expect(feature?.status).toBe("needs_decision");
+    expect(execution?.status).toBe("blocked_on_decision");
   });
 
   it("completeFeature transitions awaiting_human_review → complete", async () => {
@@ -816,6 +874,44 @@ describe("reconcileProject", () => {
     const exec = await world.persistence.executions.getById(execution.id);
     expect(feature?.status).toBe("needs_decision");
     expect(exec?.status).toBe("blocked_on_decision");
+  });
+
+  it("terminalizes orphaned created without moving ready feature", async () => {
+    const world = seedReadyWorld();
+    // Feature stays ready (crash before agent start / START claim)
+    const execution = await world.persistence.executions.create({
+      projectId: "reliq",
+      featureId: "TCG-200",
+      specVersion: 1,
+      status: "created",
+      agent: "cursor",
+      model: "auto",
+      startedAtMs: 100,
+    });
+
+    const result = await reconcileProject(
+      {
+        persistence: world.persistence,
+        clock: world.clock,
+        liveness: world.liveness,
+      },
+      "reliq",
+    );
+
+    const feature = await world.persistence.features.getById("reliq", "TCG-200");
+    const exec = await world.persistence.executions.getById(execution.id);
+    expect(feature?.status).toBe("ready");
+    expect(exec?.status).toBe("interrupted");
+    expect(exec?.exitSummary).toMatch(/recovery_required/);
+    expect(result.interruptedExecutionIds).toContain(execution.id);
+
+    // START is unblocked: no non-terminal execution remains
+    const nonTerminal =
+      await world.persistence.executions.getNonTerminalByFeature(
+        "reliq",
+        "TCG-200",
+      );
+    expect(nonTerminal).toBeNull();
   });
 });
 

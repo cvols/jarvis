@@ -34,6 +34,19 @@ export type { FeatureEvent } from "./state/feature-machine.js";
 export { transitionExecution } from "./state/execution-machine.js";
 export type { ExecutionEvent } from "./state/execution-machine.js";
 
+export {
+  answerDecision,
+  hashCallbackToken,
+  requestDecision,
+} from "./orchestrator.js";
+export type {
+  AnswerDecisionInput,
+  AnswerDecisionResult,
+  DecisionDeps,
+  RequestDecisionInput,
+  RequestDecisionResult,
+} from "./orchestrator.js";
+
 export type {
   AgentAdapter,
   ClockPort,

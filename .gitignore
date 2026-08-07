@@ -1,6 +1,7 @@
 .worktrees/
 .superpowers/
 .tmp-git-tests/
+.tmp-v0-integration/
 .pnpm-store/
 node_modules/
 dist/

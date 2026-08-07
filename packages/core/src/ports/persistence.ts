@@ -50,6 +50,8 @@ export type ExecutionCreateInput = {
   adapterSessionRef?: string | null;
   adapterKind?: string | null;
   worktreePath?: string | null;
+  baseBranch?: string | null;
+  baseSha?: string | null;
   callbackTokenHash?: string | null;
   runner?: RunnerIdentity | null;
   startedAtMs?: number | null;

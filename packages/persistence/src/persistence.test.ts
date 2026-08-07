@@ -34,6 +34,8 @@ describe("persistence", () => {
       status: "running",
       agent: "cursor",
       model: "grok",
+      baseBranch: "dev",
+      baseSha: "abc123deadbeef",
     });
     await expect(
       db.executions.create({
@@ -46,5 +48,7 @@ describe("persistence", () => {
       }),
     ).rejects.toThrow(/non-terminal/i);
     expect(ex1.id).toBeTruthy();
+    expect(ex1.baseBranch).toBe("dev");
+    expect(ex1.baseSha).toBe("abc123deadbeef");
   });
 });

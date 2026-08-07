@@ -1,7 +1,19 @@
+export type RefreshBaseBranchInput = {
+  repoPath: string;
+  baseBranch: string;
+  remote?: string;
+};
+
+export type RefreshBaseBranchResult = {
+  baseSha: string;
+};
+
 export type EnsureFeatureBranchInput = {
   repoPath: string;
   branchName: string;
   baseBranch: string;
+  /** Exact commit to create the feature branch from when missing. */
+  baseSha?: string;
   projectId: string;
   featureId: string;
 };
@@ -33,6 +45,9 @@ export type EnsureUpstreamResult =
   | { status: "failed"; reason: string; detail: string };
 
 export interface GitPort {
+  refreshBaseBranch(
+    input: RefreshBaseBranchInput,
+  ): Promise<RefreshBaseBranchResult>;
   ensureFeatureBranch(
     input: EnsureFeatureBranchInput,
   ): Promise<EnsureFeatureBranchResult>;

@@ -6,14 +6,20 @@ import type {
   EnsureWorktreeInput,
   EnsureWorktreeResult,
   GitPort,
+  RefreshBaseBranchInput,
+  RefreshBaseBranchResult,
 } from "../ports/git.js";
 
 export type FakeGitCall =
+  | { method: "refreshBaseBranch"; input: RefreshBaseBranchInput }
   | { method: "ensureFeatureBranch"; input: EnsureFeatureBranchInput }
   | { method: "ensureWorktree"; input: EnsureWorktreeInput }
   | { method: "ensureUpstream"; input: EnsureUpstreamInput };
 
 export type FakeGitPortOptions = {
+  refreshBaseBranch?: (
+    input: RefreshBaseBranchInput,
+  ) => Promise<RefreshBaseBranchResult> | RefreshBaseBranchResult;
   ensureFeatureBranch?: (
     input: EnsureFeatureBranchInput,
   ) => Promise<EnsureFeatureBranchResult> | EnsureFeatureBranchResult;
@@ -36,11 +42,22 @@ export function createFakeGitPort(
   const calls: FakeGitCall[] = [];
   const createdBranches = new Set<string>();
   const createdWorktrees = new Set<string>();
+  let refreshSeq = 0;
 
   return {
     calls,
     resetCalls() {
       calls.length = 0;
+    },
+    async refreshBaseBranch(input) {
+      calls.push({ method: "refreshBaseBranch", input });
+      if (options.refreshBaseBranch) {
+        return await options.refreshBaseBranch(input);
+      }
+      refreshSeq += 1;
+      return {
+        baseSha: `fake-base-sha-${refreshSeq.toString(16).padStart(7, "0")}`,
+      };
     },
     async ensureFeatureBranch(input) {
       calls.push({ method: "ensureFeatureBranch", input });

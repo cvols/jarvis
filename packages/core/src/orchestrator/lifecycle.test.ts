@@ -155,6 +155,8 @@ function createMemoryPersistence(seed: {
           adapterSessionRef: input.adapterSessionRef ?? null,
           adapterKind: input.adapterKind ?? null,
           worktreePath: input.worktreePath ?? null,
+          baseBranch: input.baseBranch ?? null,
+          baseSha: input.baseSha ?? null,
           callbackTokenHash: input.callbackTokenHash ?? null,
           runnerPid: runner?.pid ?? null,
           runnerStartedAtMs: runner?.startedAtMs ?? null,
@@ -555,6 +557,174 @@ describe("startFeatureExecution", () => {
     expect(result.feature.status).toBe("needs_decision");
     expect(result.execution.status).toBe("blocked_on_decision");
     expect(result.execution.exitSummary).not.toMatch(/fail/i);
+  });
+
+  it("calls refreshBaseBranch before ensureFeatureBranch and before agent.start", async () => {
+    const world = seedReadyWorld();
+    const order: string[] = [];
+    const git = createFakeGitPort({
+      refreshBaseBranch: async () => {
+        order.push("refresh");
+        return { baseSha: "abc1234deadbeef" };
+      },
+      ensureFeatureBranch: async (input) => {
+        order.push("branch");
+        expect(input.baseSha).toBe("abc1234deadbeef");
+        expect(input.baseBranch).toBe("dev");
+        return { branchName: input.branchName, created: true };
+      },
+      ensureWorktree: async (input) => {
+        order.push("worktree");
+        return { worktreePath: input.worktreePath, created: true };
+      },
+    });
+    const agent = createFakeAgentAdapter({
+      async *startEvents(input) {
+        order.push("agent");
+        expect(input.workspacePath).toBe("/wt/reliq/TCG-200");
+        yield { type: "execution_started" };
+        yield { type: "execution_completed", summary: "done" };
+      },
+    });
+
+    const result = await startFeatureExecution(
+      {
+        ...world,
+        git,
+        agent,
+        worktreeRoot: "/wt",
+        baseBranch: "dev",
+        getPid: () => 1,
+      },
+      { projectId: "reliq", featureId: "TCG-200" },
+    );
+
+    expect(order).toEqual(["refresh", "branch", "worktree", "agent"]);
+    expect(git.calls.map((c) => c.method).slice(0, 3)).toEqual([
+      "refreshBaseBranch",
+      "ensureFeatureBranch",
+      "ensureWorktree",
+    ]);
+    expect(result.execution.baseBranch).toBe("dev");
+    expect(result.execution.baseSha).toBe("abc1234deadbeef");
+  });
+
+  it("persists base_branch and base_sha on the execution", async () => {
+    const world = seedReadyWorld();
+    const git = createFakeGitPort({
+      refreshBaseBranch: async () => ({ baseSha: "sha_persist_1" }),
+    });
+    const result = await startFeatureExecution(
+      {
+        ...world,
+        git,
+        agent: createFakeAgentAdapter(),
+        worktreeRoot: "/wt",
+        baseBranch: "dev",
+        getPid: () => 2,
+      },
+      { projectId: "reliq", featureId: "TCG-200" },
+    );
+
+    expect(result.execution.baseBranch).toBe("dev");
+    expect(result.execution.baseSha).toBe("sha_persist_1");
+    const stored = await world.persistence.executions.getById(
+      result.execution.id,
+    );
+    expect(stored?.baseBranch).toBe("dev");
+    expect(stored?.baseSha).toBe("sha_persist_1");
+  });
+
+  it("refuses agent start when refreshBaseBranch fails", async () => {
+    const world = seedReadyWorld();
+    let agentStarted = false;
+    const git = createFakeGitPort({
+      refreshBaseBranch: async () => {
+        throw new ConflictError("Local base branch 'dev' is dirty");
+      },
+    });
+    const agent = createFakeAgentAdapter({
+      async *startEvents() {
+        agentStarted = true;
+        yield { type: "execution_started" };
+      },
+    });
+
+    await expect(
+      startFeatureExecution(
+        {
+          ...world,
+          git,
+          agent,
+          worktreeRoot: "/wt",
+          baseBranch: "dev",
+          getPid: () => 3,
+        },
+        { projectId: "reliq", featureId: "TCG-200" },
+      ),
+    ).rejects.toThrow(/dirty/i);
+
+    expect(agentStarted).toBe(false);
+    expect(git.calls.map((c) => c.method)).toEqual(["refreshBaseBranch"]);
+    const exec = await world.persistence.executions.getNonTerminalByFeature(
+      "reliq",
+      "TCG-200",
+    );
+    expect(exec).toBeNull();
+  });
+
+  it("isolates two features into distinct worktrees for agent workspace", async () => {
+    const world = seedReadyWorld();
+    await world.persistence.features.upsert({
+      id: "TCG-201",
+      projectId: "reliq",
+      status: "ready",
+    });
+    const workspaces: string[] = [];
+    const agentA = createFakeAgentAdapter({
+      async *startEvents(input) {
+        workspaces.push(input.workspacePath);
+        yield { type: "execution_started" };
+        yield { type: "execution_completed", summary: "done" };
+      },
+    });
+    const depsBase = {
+      ...world,
+      worktreeRoot: "/wt",
+      baseBranch: "dev",
+      getPid: () => 4,
+    };
+
+    const a = await startFeatureExecution(
+      { ...depsBase, agent: agentA },
+      { projectId: "reliq", featureId: "TCG-200" },
+    );
+    await world.persistence.features.update("reliq", "TCG-200", {
+      status: "complete",
+    });
+    await world.persistence.executions.update(a.execution.id, {
+      status: "completed",
+      endedAtMs: 1,
+    });
+
+    const agentB = createFakeAgentAdapter({
+      sessionRef: "fake-session-2",
+      async *startEvents(input) {
+        workspaces.push(input.workspacePath);
+        yield { type: "execution_started" };
+        yield { type: "execution_completed", summary: "done" };
+      },
+    });
+    const b = await startFeatureExecution(
+      { ...depsBase, agent: agentB },
+      { projectId: "reliq", featureId: "TCG-201" },
+    );
+
+    expect(a.feature.worktreePath).toBe("/wt/reliq/TCG-200");
+    expect(b.feature.worktreePath).toBe("/wt/reliq/TCG-201");
+    expect(workspaces[0]).toBe("/wt/reliq/TCG-200");
+    expect(workspaces[1]).toBe("/wt/reliq/TCG-201");
+    expect(workspaces[0]).not.toBe(workspaces[1]);
   });
 });
 

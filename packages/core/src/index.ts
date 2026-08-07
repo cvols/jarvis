@@ -107,6 +107,8 @@ export type {
   ProjectRepo,
   ProjectUpsertInput,
   ProjectWorkspacePort,
+  RefreshBaseBranchInput,
+  RefreshBaseBranchResult,
   ResumeExecutionInput,
   StartExecutionInput,
   WriteFeatureDecisionInput,

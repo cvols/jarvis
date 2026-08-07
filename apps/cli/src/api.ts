@@ -22,6 +22,9 @@ import {
   type RequestDecisionResult,
   NotFoundError,
 } from "@jarvis/core";
+import fs from "node:fs";
+import path from "node:path";
+import { parse as parseToml } from "smol-toml";
 import type { FeatureDetailView, FeatureStatusRow, ProjectStatusView } from "./render.js";
 import { renderAgentEvent, type RenderWriter } from "./render.js";
 
@@ -128,6 +131,38 @@ async function buildFeatureStatusRow(
   return { feature, pendingDecision, activeExecution };
 }
 
+/**
+ * Resolve the project base branch from workspace config.toml (`defaultBranch`).
+ * Explicit CreateJarvisApiDeps.baseBranch wins when set (tests / overrides).
+ */
+export function resolveProjectBaseBranch(
+  workspacePath: string,
+  override?: string,
+): string {
+  if (override && override.trim().length > 0) {
+    return override.trim();
+  }
+  const configPath = path.join(workspacePath, "config.toml");
+  if (!fs.existsSync(configPath)) {
+    return "main";
+  }
+  try {
+    const parsed = parseToml(fs.readFileSync(configPath, "utf8")) as Record<
+      string,
+      unknown
+    >;
+    if (
+      typeof parsed.defaultBranch === "string" &&
+      parsed.defaultBranch.trim().length > 0
+    ) {
+      return parsed.defaultBranch.trim();
+    }
+  } catch {
+    // fall through to default
+  }
+  return "main";
+}
+
 export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
   const {
     persistence,
@@ -145,7 +180,7 @@ export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
 
   const agent = withRenderedEvents(deps.agent, writer, (input) => input.featureId);
 
-  const orchestratorDeps = {
+  const orchestratorDepsBase = {
     persistence,
     workspace,
     agent,
@@ -154,7 +189,6 @@ export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
     clock,
     ids,
     worktreeRoot,
-    baseBranch,
   };
 
   const decisionDeps = {
@@ -169,6 +203,14 @@ export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
     await reconcileAll({ persistence, clock, liveness });
   }
 
+  async function resolveBaseBranchForProject(projectId: string): Promise<string> {
+    const project = await persistence.projects.getById(projectId);
+    if (!project) {
+      throw new NotFoundError(`Project not found: ${projectId}`);
+    }
+    return resolveProjectBaseBranch(project.workspacePath, baseBranch);
+  }
+
   return {
     resolveProject(flag?: string) {
       return resolveProjectId({ flag, defaultProject });
@@ -176,17 +218,29 @@ export function createJarvisApi(deps: CreateJarvisApiDeps): JarvisApi {
 
     async start(projectId, featureId) {
       await ensureReconciled();
-      return startFeatureExecution(orchestratorDeps, { projectId, featureId });
+      const resolvedBase = await resolveBaseBranchForProject(projectId);
+      return startFeatureExecution(
+        { ...orchestratorDepsBase, baseBranch: resolvedBase },
+        { projectId, featureId },
+      );
     },
 
     async resume(projectId, featureId) {
       await ensureReconciled();
-      return resumeFeatureExecution(orchestratorDeps, { projectId, featureId });
+      const resolvedBase = await resolveBaseBranchForProject(projectId);
+      return resumeFeatureExecution(
+        { ...orchestratorDepsBase, baseBranch: resolvedBase },
+        { projectId, featureId },
+      );
     },
 
     async complete(projectId, featureId) {
       await ensureReconciled();
-      return completeFeature(orchestratorDeps, { projectId, featureId });
+      const resolvedBase = await resolveBaseBranchForProject(projectId);
+      return completeFeature(
+        { ...orchestratorDepsBase, baseBranch: resolvedBase },
+        { projectId, featureId },
+      );
     },
 
     async answer(input) {

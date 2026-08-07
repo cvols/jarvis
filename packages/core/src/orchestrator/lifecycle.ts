@@ -356,10 +356,15 @@ export async function startFeatureExecution(
     feature.worktreePath ??
     deriveWorktreePath(deps.worktreeRoot, input.projectId, input.featureId);
 
+  const { baseSha } = await git.refreshBaseBranch({
+    repoPath: project.repoPath,
+    baseBranch,
+  });
   await git.ensureFeatureBranch({
     repoPath: project.repoPath,
     branchName,
     baseBranch,
+    baseSha,
     projectId: input.projectId,
     featureId: input.featureId,
   });
@@ -402,6 +407,8 @@ export async function startFeatureExecution(
     model: project.defaultModel,
     adapterKind: agent.kind,
     worktreePath,
+    baseBranch,
+    baseSha,
     callbackTokenHash,
     startedAtMs,
   });

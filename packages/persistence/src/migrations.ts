@@ -109,6 +109,14 @@ const MIGRATIONS: Migration[] = [
       CREATE INDEX events_by_execution ON events(execution_id);
     `,
   },
+  {
+    id: 2,
+    name: "executions_base_branch_sha",
+    sql: `
+      ALTER TABLE executions ADD COLUMN base_branch TEXT;
+      ALTER TABLE executions ADD COLUMN base_sha TEXT;
+    `,
+  },
 ];
 
 export function runMigrations(db: Database.Database): void {

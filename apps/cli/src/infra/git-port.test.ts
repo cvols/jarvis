@@ -39,6 +39,23 @@ function initRepo(): string {
   return dir;
 }
 
+function attachBareRemote(repoPath: string): string {
+  const bare = fs.mkdtempSync(path.join(fixtureRoot, "bare-"));
+  git(bare, ["init", "--template=", "--bare", "-b", "main"]);
+  git(repoPath, ["remote", "add", "origin", bare]);
+  git(repoPath, ["push", "-u", "origin", "main"]);
+  return bare;
+}
+
+function cloneFromBare(bare: string): string {
+  const dir = path.join(fixtureRoot, `clone-${Date.now()}-${Math.random().toString(16).slice(2)}`);
+  git(fixtureRoot, ["clone", bare, dir]);
+  git(dir, ["config", "user.name", "Jarvis Test"]);
+  git(dir, ["config", "user.email", "jarvis@test.local"]);
+  git(dir, ["config", "core.hooksPath", "/dev/null"]);
+  return dir;
+}
+
 describe("createGitPort", () => {
   let repoPath: string;
   let worktreePath: string;
@@ -213,5 +230,146 @@ describe("createGitPort", () => {
       expect(result.reason).toMatch(/push|remote|upstream/i);
       expect(result.detail.length).toBeGreaterThan(0);
     }
+  });
+
+  it("refreshBaseBranch fast-forwards a behind local base", async () => {
+    const remote = attachBareRemote(repoPath);
+    const ahead = cloneFromBare(remote);
+    try {
+      fs.writeFileSync(path.join(ahead, "remote-only.txt"), "from remote\n");
+      git(ahead, ["add", "remote-only.txt"]);
+      git(ahead, ["commit", "-m", "remote advance"]);
+      git(ahead, ["push", "origin", "main"]);
+    } finally {
+      fs.rmSync(ahead, { recursive: true, force: true });
+    }
+
+    const before = git(repoPath, ["rev-parse", "main"]);
+    const remoteTip = git(repoPath, ["ls-remote", "origin", "refs/heads/main"])
+      .split(/\s+/)[0];
+    expect(remoteTip).toBeTruthy();
+    expect(before).not.toBe(remoteTip);
+
+    const result = await gitPort.refreshBaseBranch({
+      repoPath,
+      baseBranch: "main",
+      remote: "origin",
+    });
+
+    expect(result.baseSha).toBe(remoteTip);
+    expect(git(repoPath, ["rev-parse", "main"])).toBe(remoteTip);
+    expect(fs.existsSync(path.join(repoPath, "remote-only.txt"))).toBe(true);
+  });
+
+  it("refreshBaseBranch fails when local base worktree is dirty", async () => {
+    attachBareRemote(repoPath);
+    fs.writeFileSync(path.join(repoPath, "dirty.txt"), "uncommitted\n");
+
+    await expect(
+      gitPort.refreshBaseBranch({
+        repoPath,
+        baseBranch: "main",
+        remote: "origin",
+      }),
+    ).rejects.toThrow(/uncommitted|dirty/i);
+
+    // Never discarded local work
+    expect(fs.existsSync(path.join(repoPath, "dirty.txt"))).toBe(true);
+  });
+
+  it("refreshBaseBranch fails when local base has diverged", async () => {
+    const remote = attachBareRemote(repoPath);
+    const ahead = cloneFromBare(remote);
+    try {
+      fs.writeFileSync(path.join(ahead, "remote-diverge.txt"), "remote\n");
+      git(ahead, ["add", "remote-diverge.txt"]);
+      git(ahead, ["commit", "-m", "remote diverge"]);
+      git(ahead, ["push", "origin", "main"]);
+    } finally {
+      fs.rmSync(ahead, { recursive: true, force: true });
+    }
+
+    fs.writeFileSync(path.join(repoPath, "local-diverge.txt"), "local\n");
+    git(repoPath, ["add", "local-diverge.txt"]);
+    git(repoPath, ["commit", "-m", "local diverge"]);
+
+    await expect(
+      gitPort.refreshBaseBranch({
+        repoPath,
+        baseBranch: "main",
+        remote: "origin",
+      }),
+    ).rejects.toThrow(/diverg|fast-forward/i);
+  });
+
+  it("creates a feature branch from the exact baseSha", async () => {
+    attachBareRemote(repoPath);
+    const tip = git(repoPath, ["rev-parse", "main"]);
+    const branchName = "feature/TCG-300-from-sha";
+
+    await gitPort.ensureFeatureBranch({
+      repoPath,
+      branchName,
+      baseBranch: "main",
+      baseSha: tip,
+      projectId: "proj_test",
+      featureId: "TCG-300",
+    });
+
+    const parent = git(repoPath, [
+      "rev-parse",
+      `${branchName}^`,
+    ]);
+    // Marker commit is on top of baseSha
+    expect(parent).toBe(tip);
+  });
+
+  it("gives two features distinct worktrees", async () => {
+    const branchA = "feature/TCG-100-a";
+    const branchB = "feature/TCG-200-b";
+    const wtA = path.join(fixtureRoot, `wt-a-${path.basename(repoPath)}`);
+    const wtB = path.join(fixtureRoot, `wt-b-${path.basename(repoPath)}`);
+
+    await gitPort.ensureFeatureBranch({
+      repoPath,
+      branchName: branchA,
+      baseBranch: "main",
+      projectId: "proj_test",
+      featureId: "TCG-100",
+    });
+    await gitPort.ensureFeatureBranch({
+      repoPath,
+      branchName: branchB,
+      baseBranch: "main",
+      projectId: "proj_test",
+      featureId: "TCG-200",
+    });
+
+    const a = await gitPort.ensureWorktree({
+      repoPath,
+      branchName: branchA,
+      worktreePath: wtA,
+    });
+    const b = await gitPort.ensureWorktree({
+      repoPath,
+      branchName: branchB,
+      worktreePath: wtB,
+    });
+
+    expect(a.worktreePath).not.toBe(b.worktreePath);
+    expect(path.resolve(a.worktreePath)).not.toBe(path.resolve(b.worktreePath));
+
+    try {
+      git(repoPath, ["worktree", "remove", "--force", wtA]);
+    } catch {
+      // ignore
+    }
+    try {
+      git(repoPath, ["worktree", "remove", "--force", wtB]);
+    } catch {
+      // ignore
+    }
+    fs.rmSync(wtA, { recursive: true, force: true });
+    fs.rmSync(wtB, { recursive: true, force: true });
   });
 });

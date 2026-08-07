@@ -12,6 +12,8 @@ export type {
   EnsureWorktreeInput,
   EnsureWorktreeResult,
   GitPort,
+  RefreshBaseBranchInput,
+  RefreshBaseBranchResult,
 } from "./git.js";
 export type {
   EnsureDraftFeaturePrInput,

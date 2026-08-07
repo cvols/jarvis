@@ -101,7 +101,7 @@ describe("createGitHubPort", () => {
     const result = await port.ensureDraftFeaturePr({
       repoPath: "/tmp/repo",
       branchName: "feature/TCG-100-test",
-      baseBranch: "main",
+      baseBranch: "dev",
       title: "Draft: TCG-100",
       body: "Human merge only.",
     });
@@ -112,5 +112,11 @@ describe("createGitHubPort", () => {
       url: "https://github.com/org/repo/pull/7",
     });
     expect(calls.some((args) => args.includes("--draft"))).toBe(true);
+    const createArgs = calls.find(
+      (args) => args[0] === "pr" && args[1] === "create",
+    );
+    expect(createArgs).toBeTruthy();
+    const baseIdx = createArgs!.indexOf("--base");
+    expect(createArgs![baseIdx + 1]).toBe("dev");
   });
 });

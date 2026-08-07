@@ -51,6 +51,8 @@ function execution(partial?: Partial<ExecutionRecord>): ExecutionRecord {
     adapterSessionRef: "sess",
     adapterKind: "cursor",
     worktreePath: "/tmp/wt",
+    baseBranch: "dev",
+    baseSha: "abc123",
     callbackTokenHash: "hash",
     runnerPid: null,
     runnerStartedAtMs: null,

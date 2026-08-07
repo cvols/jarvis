@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "main": "src/index.ts",
+  "bin": {
+    "jarvis": "./bin/jarvis.js"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./infra/git-port": "./src/infra/git-port.ts",
@@ -12,10 +15,15 @@
   },
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "jarvis": "node --import tsx src/main.ts"
   },
   "dependencies": {
+    "@jarvis/adapters-cursor": "workspace:^",
     "@jarvis/core": "workspace:^",
-    "@jarvis/persistence": "workspace:^"
+    "@jarvis/persistence": "workspace:^",
+    "commander": "^15.0.0",
+    "smol-toml": "^1.7.1",
+    "tsx": "^4.23.11"
   }
 }

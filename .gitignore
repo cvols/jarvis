@@ -1,5 +1,7 @@
 .worktrees/
 .superpowers/
+.tmp-git-tests/
+.pnpm-store/
 node_modules/
 dist/
 *.tsbuildinfo

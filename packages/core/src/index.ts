@@ -83,3 +83,12 @@ export type {
   WriteFeatureDecisionInput,
   WriteFeatureDecisionResult,
 } from "./ports/index.js";
+
+export {
+  createFakeGitPort,
+} from "./testing/fake-git.js";
+export type {
+  FakeGitCall,
+  FakeGitPort,
+  FakeGitPortOptions,
+} from "./testing/fake-git.js";

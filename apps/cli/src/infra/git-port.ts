@@ -1,0 +1,318 @@
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import fsp from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+import {
+  ConflictError,
+  type EnsureFeatureBranchInput,
+  type EnsureFeatureBranchResult,
+  type EnsureUpstreamInput,
+  type EnsureUpstreamResult,
+  type EnsureWorktreeInput,
+  type EnsureWorktreeResult,
+  type GitPort,
+} from "@jarvis/core";
+
+const execFileAsync = promisify(execFile);
+
+const MARKER_PATH = ".jarvis/feature.json";
+
+type FeatureMarker = {
+  featureId: string;
+  projectId: string;
+};
+
+type GitRunResult = {
+  stdout: string;
+  stderr: string;
+  code: number;
+};
+
+async function runGit(
+  cwd: string,
+  args: string[],
+  options?: { allowFailure?: boolean },
+): Promise<GitRunResult> {
+  try {
+    const { stdout, stderr } = await execFileAsync("git", args, {
+      cwd,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_AUTHOR_NAME: process.env.GIT_AUTHOR_NAME ?? "Jarvis",
+        GIT_AUTHOR_EMAIL: process.env.GIT_AUTHOR_EMAIL ?? "jarvis@local",
+        GIT_COMMITTER_NAME: process.env.GIT_COMMITTER_NAME ?? "Jarvis",
+        GIT_COMMITTER_EMAIL: process.env.GIT_COMMITTER_EMAIL ?? "jarvis@local",
+      },
+      maxBuffer: 10 * 1024 * 1024,
+    });
+    return {
+      stdout: stdout.toString(),
+      stderr: stderr.toString(),
+      code: 0,
+    };
+  } catch (error) {
+    const err = error as {
+      stdout?: string | Buffer;
+      stderr?: string | Buffer;
+      code?: number;
+      message?: string;
+    };
+    const result: GitRunResult = {
+      stdout: err.stdout?.toString() ?? "",
+      stderr: err.stderr?.toString() ?? err.message ?? String(error),
+      code: typeof err.code === "number" ? err.code : 1,
+    };
+    if (options?.allowFailure) {
+      return result;
+    }
+    throw new Error(
+      `git ${args.join(" ")} failed (cwd=${cwd}): ${result.stderr || result.stdout}`,
+    );
+  }
+}
+
+async function branchExists(repoPath: string, branchName: string): Promise<boolean> {
+  const result = await runGit(
+    repoPath,
+    ["rev-parse", "--verify", "--quiet", `refs/heads/${branchName}`],
+    { allowFailure: true },
+  );
+  return result.code === 0;
+}
+
+async function readMarkerOnBranch(
+  repoPath: string,
+  branchName: string,
+): Promise<FeatureMarker | null> {
+  const result = await runGit(
+    repoPath,
+    ["show", `${branchName}:${MARKER_PATH}`],
+    { allowFailure: true },
+  );
+  if (result.code !== 0) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(result.stdout);
+    if (
+      typeof parsed === "object" &&
+      parsed !== null &&
+      "featureId" in parsed &&
+      "projectId" in parsed &&
+      typeof (parsed as FeatureMarker).featureId === "string" &&
+      typeof (parsed as FeatureMarker).projectId === "string"
+    ) {
+      return {
+        featureId: (parsed as FeatureMarker).featureId,
+        projectId: (parsed as FeatureMarker).projectId,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function assertMarkerOwnership(
+  marker: FeatureMarker | null,
+  input: EnsureFeatureBranchInput,
+): void {
+  if (!marker) {
+    throw new ConflictError(
+      `Branch '${input.branchName}' exists but is not a Jarvis-owned feature branch (missing ${MARKER_PATH})`,
+    );
+  }
+  if (
+    marker.featureId !== input.featureId ||
+    marker.projectId !== input.projectId
+  ) {
+    throw new ConflictError(
+      `Branch '${input.branchName}' is owned by feature '${marker.featureId}' / project '${marker.projectId}', not '${input.featureId}' / '${input.projectId}'`,
+    );
+  }
+}
+
+async function createBranchWithMarker(
+  input: EnsureFeatureBranchInput,
+): Promise<void> {
+  const baseCheck = await runGit(
+    input.repoPath,
+    ["rev-parse", "--verify", "--quiet", input.baseBranch],
+    { allowFailure: true },
+  );
+  if (baseCheck.code !== 0) {
+    throw new Error(`Base branch '${input.baseBranch}' not found in ${input.repoPath}`);
+  }
+
+  await runGit(input.repoPath, [
+    "branch",
+    input.branchName,
+    input.baseBranch,
+  ]);
+
+  const tmp = await fsp.mkdtemp(
+    path.join(input.repoPath, ".git", "jarvis-marker-"),
+  );
+  try {
+    await runGit(input.repoPath, ["worktree", "add", "--detach", tmp, input.branchName]);
+    // attach HEAD to the branch so commits update refs/heads/<branch>
+    await runGit(tmp, ["checkout", input.branchName]);
+
+    const markerDir = path.join(tmp, ".jarvis");
+    await fsp.mkdir(markerDir, { recursive: true });
+    const marker: FeatureMarker = {
+      featureId: input.featureId,
+      projectId: input.projectId,
+    };
+    await fsp.writeFile(
+      path.join(markerDir, "feature.json"),
+      `${JSON.stringify(marker, null, 2)}\n`,
+      "utf8",
+    );
+    await runGit(tmp, ["add", MARKER_PATH]);
+    await runGit(tmp, [
+      "commit",
+      "-m",
+      `chore(jarvis): claim feature branch ${input.featureId}`,
+    ]);
+  } finally {
+    await runGit(input.repoPath, ["worktree", "remove", "--force", tmp], {
+      allowFailure: true,
+    });
+    await fsp.rm(tmp, { recursive: true, force: true });
+  }
+}
+
+async function ensureFeatureBranch(
+  input: EnsureFeatureBranchInput,
+): Promise<EnsureFeatureBranchResult> {
+  const exists = await branchExists(input.repoPath, input.branchName);
+  if (exists) {
+    const marker = await readMarkerOnBranch(input.repoPath, input.branchName);
+    assertMarkerOwnership(marker, input);
+    // Never reset an existing branch - tip is left untouched.
+    return { branchName: input.branchName, created: false };
+  }
+
+  await createBranchWithMarker(input);
+  return { branchName: input.branchName, created: true };
+}
+
+async function listWorktrees(
+  repoPath: string,
+): Promise<Array<{ path: string; branch: string | null }>> {
+  const result = await runGit(repoPath, ["worktree", "list", "--porcelain"]);
+  const entries: Array<{ path: string; branch: string | null }> = [];
+  let currentPath: string | null = null;
+  let currentBranch: string | null = null;
+
+  for (const line of result.stdout.split("\n")) {
+    if (line.startsWith("worktree ")) {
+      if (currentPath) {
+        entries.push({ path: currentPath, branch: currentBranch });
+      }
+      currentPath = line.slice("worktree ".length);
+      currentBranch = null;
+    } else if (line.startsWith("branch ")) {
+      const ref = line.slice("branch ".length);
+      currentBranch = ref.replace(/^refs\/heads\//, "");
+    } else if (line === "") {
+      if (currentPath) {
+        entries.push({ path: currentPath, branch: currentBranch });
+        currentPath = null;
+        currentBranch = null;
+      }
+    }
+  }
+  if (currentPath) {
+    entries.push({ path: currentPath, branch: currentBranch });
+  }
+  return entries;
+}
+
+async function ensureWorktree(
+  input: EnsureWorktreeInput,
+): Promise<EnsureWorktreeResult> {
+  const absolutePath = path.resolve(input.worktreePath);
+  const worktrees = await listWorktrees(input.repoPath);
+  const existing = worktrees.find(
+    (wt) => path.resolve(wt.path) === absolutePath,
+  );
+
+  if (existing) {
+    if (existing.branch && existing.branch !== input.branchName) {
+      throw new ConflictError(
+        `Worktree '${absolutePath}' is checked out to '${existing.branch}', not '${input.branchName}'`,
+      );
+    }
+    return { worktreePath: absolutePath, created: false };
+  }
+
+  if (fs.existsSync(absolutePath)) {
+    throw new ConflictError(
+      `Worktree path '${absolutePath}' exists but is not registered as a git worktree`,
+    );
+  }
+
+  await fsp.mkdir(path.dirname(absolutePath), { recursive: true });
+  await runGit(input.repoPath, [
+    "worktree",
+    "add",
+    absolutePath,
+    input.branchName,
+  ]);
+
+  return { worktreePath: absolutePath, created: true };
+}
+
+async function ensureUpstream(
+  input: EnsureUpstreamInput,
+): Promise<EnsureUpstreamResult> {
+  const remote = input.remote ?? "origin";
+
+  // Never force-push. Soft-fail on any push/remote problem.
+  const remoteCheck = await runGit(
+    input.repoPath,
+    ["remote", "get-url", remote],
+    { allowFailure: true },
+  );
+  if (remoteCheck.code !== 0) {
+    return {
+      status: "failed",
+      reason: "remote unavailable",
+      detail: remoteCheck.stderr.trim() || `Remote '${remote}' is not configured`,
+    };
+  }
+
+  const push = await runGit(
+    input.repoPath,
+    ["push", "-u", remote, input.branchName],
+    { allowFailure: true },
+  );
+
+  if (push.code !== 0) {
+    return {
+      status: "failed",
+      reason: "push failed",
+      detail: (push.stderr || push.stdout).trim() || `git push -u ${remote} ${input.branchName} failed`,
+    };
+  }
+
+  return {
+    status: "ok",
+    remote,
+    branchName: input.branchName,
+  };
+}
+
+export function createGitPort(): GitPort {
+  return {
+    ensureFeatureBranch,
+    ensureWorktree,
+    ensureUpstream,
+  };
+}
+
+export { MARKER_PATH };

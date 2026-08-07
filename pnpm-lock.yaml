@@ -18,7 +18,11 @@ importers:
         specifier: ^3.0.5
         version: 3.2.7(@types/node@22.20.1)
 
-  apps/cli: {}
+  apps/cli:
+    dependencies:
+      '@jarvis/core':
+        specifier: workspace:^
+        version: link:../../packages/core
 
   packages/adapters-cursor: {}
 

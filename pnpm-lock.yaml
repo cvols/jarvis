@@ -27,7 +27,11 @@ importers:
         specifier: workspace:^
         version: link:../../packages/persistence
 
-  packages/adapters-cursor: {}
+  packages/adapters-cursor:
+    dependencies:
+      '@jarvis/core':
+        specifier: workspace:^
+        version: link:../core
 
   packages/core: {}
 

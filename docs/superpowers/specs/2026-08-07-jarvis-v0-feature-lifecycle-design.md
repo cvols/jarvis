@@ -434,6 +434,8 @@ feature/<FEATURE-ID>-<slug>
 
 A second feature uses a different branch and a different worktree under the same project. Agents must not create their own worktrees or switch branches independently.
 
+**V0 terminology:** One feature has one dedicated feature worktree for its lead/execution agent. That does **not** mean all future agents for a feature share that worktree. Later, when feature leads spawn child tickets/sub-agents, those children should get their **own** child branch + worktree based off the feature branch, then merge back into the feature branch via child PRs. Child-worktree behavior is deferred; V0 must not hard-wire language or APIs that assume “feature = single shared worktree forever.”
+
 ### Ports
 
 **GitPort** (conceptual; names may refine in code):
@@ -558,7 +560,8 @@ GitHub soft-fail path should also be covered (skipped PR when unauthenticated).
 - Second coding-agent adapter (no empty stubs)  
 - Background/detached runner (keep runner replaceable without changing state machines)  
 - cwd project inference  
-- Child tickets/branches/PRs; merge into feature branch  
+- Child tickets/branches/PRs; child worktrees based off the feature branch; merge into feature branch  
+  (V0: one feature worktree for the lead execution only - not a permanent “all agents share one worktree” model)  
 - Autonomous review/CI merge gates  
 - Linear sync/decomposition  
 - Project Workspace as its own versioned git repo  

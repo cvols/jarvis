@@ -301,6 +301,32 @@ async function ensureFeatureBranch(
   return { branchName: input.branchName, created: true };
 }
 
+/**
+ * Resolve symlinks so paths like /tmp/... match git's /private/tmp/... on macOS.
+ * If the path does not exist yet, canonicalize an existing parent when possible.
+ */
+async function canonicalizePath(target: string): Promise<string> {
+  const resolved = path.resolve(target);
+  try {
+    return await fsp.realpath(resolved);
+  } catch {
+    // Path may not exist yet - walk up to an existing ancestor.
+    let current = resolved;
+    const suffix: string[] = [];
+    while (current !== path.dirname(current)) {
+      suffix.unshift(path.basename(current));
+      current = path.dirname(current);
+      try {
+        const realParent = await fsp.realpath(current);
+        return path.join(realParent, ...suffix);
+      } catch {
+        // keep walking
+      }
+    }
+    return resolved;
+  }
+}
+
 async function listWorktrees(
   repoPath: string,
 ): Promise<Array<{ path: string; branch: string | null }>> {
@@ -336,11 +362,17 @@ async function listWorktrees(
 async function ensureWorktree(
   input: EnsureWorktreeInput,
 ): Promise<EnsureWorktreeResult> {
-  const absolutePath = path.resolve(input.worktreePath);
+  const absolutePath = await canonicalizePath(input.worktreePath);
   const worktrees = await listWorktrees(input.repoPath);
-  const existing = worktrees.find(
-    (wt) => path.resolve(wt.path) === absolutePath,
-  );
+
+  let existing: { path: string; branch: string | null } | undefined;
+  for (const wt of worktrees) {
+    const canonicalWt = await canonicalizePath(wt.path);
+    if (canonicalWt === absolutePath) {
+      existing = { path: canonicalWt, branch: wt.branch };
+      break;
+    }
+  }
 
   if (existing) {
     if (existing.branch && existing.branch !== input.branchName) {
@@ -351,10 +383,14 @@ async function ensureWorktree(
     return { worktreePath: absolutePath, created: false };
   }
 
-  if (fs.existsSync(absolutePath)) {
-    throw new ConflictError(
-      `Worktree path '${absolutePath}' exists but is not registered as a git worktree`,
-    );
+  // True orphan: directory exists on disk but is not a registered git worktree.
+  // Heal by removing it so start/restart can recreate cleanly (e.g. after a crash).
+  if (fs.existsSync(absolutePath) || fs.existsSync(path.resolve(input.worktreePath))) {
+    const stalePath = fs.existsSync(absolutePath)
+      ? absolutePath
+      : path.resolve(input.worktreePath);
+    await fsp.rm(stalePath, { recursive: true, force: true });
+    await runGit(input.repoPath, ["worktree", "prune"], { allowFailure: true });
   }
 
   await fsp.mkdir(path.dirname(absolutePath), { recursive: true });
@@ -365,7 +401,8 @@ async function ensureWorktree(
     input.branchName,
   ]);
 
-  return { worktreePath: absolutePath, created: true };
+  const createdPath = await canonicalizePath(absolutePath);
+  return { worktreePath: createdPath, created: true };
 }
 
 async function ensureUpstream(

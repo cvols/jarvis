@@ -1,6 +1,6 @@
 repoPath = "/tmp/reliq-repo"
 defaultBranch = "dev"
 defaultAgent = "cursor"
-defaultModel = "grok-4.5-fast"
+defaultModel = "cursor-grok-4.5-medium"
 githubRemote = "origin"
 githubRepo = "example/reliq"

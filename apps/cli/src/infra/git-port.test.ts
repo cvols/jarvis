@@ -111,7 +111,8 @@ describe("createGitPort", () => {
       worktreePath,
     });
 
-    expect(wt).toEqual({ worktreePath, created: true });
+    const canonicalWt = fs.realpathSync(worktreePath);
+    expect(wt).toEqual({ worktreePath: canonicalWt, created: true });
     expect(fs.existsSync(path.join(worktreePath, ".jarvis", "feature.json"))).toBe(
       true,
     );
@@ -121,7 +122,68 @@ describe("createGitPort", () => {
       branchName,
       worktreePath,
     });
-    expect(again).toEqual({ worktreePath, created: false });
+    expect(again).toEqual({ worktreePath: canonicalWt, created: false });
+  });
+
+  it("reuses a worktree when the requested path is a symlink to the registered path", async () => {
+    const branchName = "feature/TCG-symlink";
+    await gitPort.ensureFeatureBranch({
+      repoPath,
+      branchName,
+      baseBranch: "main",
+      projectId: "proj_test",
+      featureId: "TCG-SYMLINK",
+    });
+
+    const realParent = fs.mkdtempSync(path.join(fixtureRoot, "real-parent-"));
+    const linkParent = path.join(fixtureRoot, `link-parent-${path.basename(repoPath)}`);
+    fs.symlinkSync(realParent, linkParent);
+
+    const viaSymlink = path.join(linkParent, "TCG-SYMLINK");
+    const first = await gitPort.ensureWorktree({
+      repoPath,
+      branchName,
+      worktreePath: viaSymlink,
+    });
+    expect(first.created).toBe(true);
+
+    // Second call with the symlink path must adopt, not throw orphan ConflictError.
+    const second = await gitPort.ensureWorktree({
+      repoPath,
+      branchName,
+      worktreePath: viaSymlink,
+    });
+    expect(second).toEqual({ worktreePath: first.worktreePath, created: false });
+
+    // Cleanup symlink parent for afterEach (worktree remove uses real path).
+    worktreePath = first.worktreePath;
+    fs.rmSync(linkParent, { force: true });
+  });
+
+  it("heals an orphan directory that is not a registered git worktree", async () => {
+    const branchName = "feature/TCG-orphan";
+    await gitPort.ensureFeatureBranch({
+      repoPath,
+      branchName,
+      baseBranch: "main",
+      projectId: "proj_test",
+      featureId: "TCG-ORPHAN",
+    });
+
+    fs.mkdirSync(worktreePath, { recursive: true });
+    fs.writeFileSync(path.join(worktreePath, "stale.txt"), "orphan\n");
+
+    const wt = await gitPort.ensureWorktree({
+      repoPath,
+      branchName,
+      worktreePath,
+    });
+
+    expect(wt.created).toBe(true);
+    expect(fs.existsSync(path.join(worktreePath, "stale.txt"))).toBe(false);
+    expect(fs.existsSync(path.join(worktreePath, ".jarvis", "feature.json"))).toBe(
+      true,
+    );
   });
 
   it("adopts an existing marked branch without resetting", async () => {
